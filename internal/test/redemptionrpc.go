@@ -51,6 +51,10 @@ type RedemptionRPC struct {
 	NonceBarrier                            chan struct{}
 	ReceiptHeader                           *types.Header
 	Server                                  *httptest.Server
+	// Delegated reward reads; the orchestrator is any address but Wallet.
+	RewardCaller            common.Address
+	Bonded, LastRewardRound int64
+	RoundUninitialized      bool
 }
 
 // Header returns the same latest execution header served by the fixture.
@@ -115,6 +119,24 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 			if f.Registered {
 				result = fmt.Sprintf("0x%064x", 1)
 			}
+		}
+		if selector("getDelegator(address)") {
+			result = fmt.Sprintf("0x%064x%s", f.Bonded, strings.Repeat(fmt.Sprintf("%064x", 0), 6))
+		}
+		if selector("currentRoundInitialized()") && f.RoundUninitialized {
+			result = fmt.Sprintf("0x%064x", 0)
+		}
+		if selector("getTranscoder(address)") {
+			result = fmt.Sprintf("0x%064x%s", f.LastRewardRound, strings.Repeat(fmt.Sprintf("%064x", 0), 9))
+		}
+		if selector("getTranscoderEarningsPoolForRound(address,uint256)") {
+			result = fmt.Sprintf("0x%064x%s", 1, strings.Repeat(fmt.Sprintf("%064x", 0), 4))
+		}
+		if selector("transcoderToRewardCaller(address)") {
+			result = fmt.Sprintf("0x%064x", f.RewardCaller.Bytes())
+		}
+		if selector("getNextTranscoderInPool(address)") {
+			result = fmt.Sprintf("0x%064x", 0)
 		}
 		if selector("usedTickets(bytes32)") {
 			hash := common.HexToHash("0x" + call.Input[10:])
