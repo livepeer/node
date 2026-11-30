@@ -94,6 +94,18 @@ func rewardOne(ctx context.Context, c chain, wallet, orchestrator common.Address
 	return r
 }
 
+// authorizedCount counts orchestrators whose status was read and that authorize this
+// wallet; a failed read confirms nothing.
+func authorizedCount(results []rewardCheck) int {
+	count := 0
+	for _, r := range results {
+		if r.Round != nil && r.Outcome != outcomeUnauthorized {
+			count++
+		}
+	}
+	return count
+}
+
 // protocol submits delegated reward calls from the dedicated wallet.
 type protocol struct {
 	*eth.Contracts
@@ -113,11 +125,16 @@ func (p protocol) Reward(ctx context.Context, orchestrator common.Address) (comm
 	if err != nil {
 		return common.Hash{}, stageError{"sign", err}
 	}
+	// Rewards are sent one at a time. After any failure the next nonce comes from
+	// the node's pending count, so a transaction it never received leaves no gap
+	// that would block every later reward from this wallet.
 	if err = p.Broadcast(ctx, signed); err != nil {
+		p.ResetNonceReservation(signed.From)
 		return signed.Hash, stageError{"broadcast", err}
 	}
 	confirmation, err := p.WaitConfirmation(ctx, signed, p.key, p.wait, nil)
 	if err != nil {
+		p.ResetNonceReservation(signed.From)
 		return signed.Hash, stageError{"confirm", err}
 	}
 	return confirmation.Hash, nil

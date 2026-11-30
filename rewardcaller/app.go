@@ -230,7 +230,6 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			} else {
 				results = pass(work, caller, wallet, orchestrators)
 			}
-			usable := 0
 			for _, r := range results {
 				labels := observability.Labels{"orchestrator": r.Orchestrator.Hex()}
 				metrics.Add("reward_caller_checks_total", 1, labels.With("outcome", r.Outcome))
@@ -239,9 +238,6 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 				}
 				if r.LastRewardRound != nil {
 					metrics.Gauge("reward_caller_last_reward_round", labels).Set(float64(r.LastRewardRound.Uint64()))
-				}
-				if r.Outcome != outcomeUnauthorized {
-					usable++
 				}
 				logResult(logger, r, previous[r.Orchestrator], wallet)
 				previous[r.Orchestrator] = r.Outcome
@@ -255,7 +251,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			}
 			status.Lock()
 			status.completed = time.Now()
-			status.ready = walletErr == nil && funded && usable > 0
+			status.ready = walletErr == nil && funded && authorizedCount(results) > 0
 			status.Unlock()
 			metrics.Gauge("reward_caller_last_pass_timestamp_seconds", nil).Set(float64(time.Now().Unix()))
 			select {

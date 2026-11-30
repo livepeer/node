@@ -240,3 +240,33 @@ func (b *safeBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+func TestRewardReusesNonceAfterRejectedBroadcast(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	p := serviceParams(t, f)
+	key, err := eth.OpenKeystoreFile(p.KeystoreFile, p.KeystorePasswordFile)
+	require.NoError(t, err)
+	rpc, err := eth.NewRPC(p.RPCURL, nil)
+	require.NoError(t, err)
+	t.Cleanup(rpc.Close)
+	contracts, err := eth.NewContracts(rpc, *p.Controller)
+	require.NoError(t, err)
+	caller := protocol{Contracts: contracts, key: key, chainID: big.NewInt(1), wait: eth.WaitOptions{Timeout: time.Second}}
+	f.Mu.Lock()
+	f.RejectNext, f.MineAfter = true, 2
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "broadcast", failureStage(err))
+	_, err = caller.Reward(t.Context(), orchestrator)
+	require.NoError(t, err)
+	sent := f.Transactions()
+	require.Len(t, sent, 2)
+	require.Equal(t, sent[0].Nonce(), sent[1].Nonce(), "a rejected transaction must not leave a nonce gap")
+}
+
+func TestReadinessCountsOnlyConfirmedAuthorization(t *testing.T) {
+	round := big.NewInt(9)
+	require.Zero(t, authorizedCount([]rewardCheck{{Outcome: outcomeFailed}, {Outcome: outcomeUnauthorized, Round: round}}),
+		"failed status reads and unauthorized orchestrators confirm nothing")
+	require.Equal(t, 2, authorizedCount([]rewardCheck{{Outcome: outcomeAlreadyRewarded, Round: round}, {Outcome: outcomeFailed, Round: round}, {Outcome: outcomeFailed}}))
+}
