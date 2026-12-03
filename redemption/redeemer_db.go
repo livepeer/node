@@ -199,6 +199,16 @@ const receiptAdmissionQuery = `SELECT m.number,m.hash,EXISTS(SELECT 1 FROM winni
 // engine publishes replay guards or credit. Check exposure and liability in the
 // same transaction so redemption and concurrent receipts cannot race these gates.
 func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Address, randHash ethcommon.Hash, collateral *big.Int, tickets []*pm.SignedTicket, snapshot pm.ChainSnapshot) error {
+	return s.StoreFundedWinningTickets(ctx, payer, randHash, collateral, tickets, snapshot, nil)
+}
+
+type ReceiptFunding struct {
+	Recipient          ethcommon.Address
+	Reserve, FaceValue *big.Int
+}
+
+// StoreFundedWinningTickets also checks the recipient's reserve when funding is present.
+func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcommon.Address, randHash ethcommon.Hash, collateral *big.Int, tickets []*pm.SignedTicket, snapshot pm.ChainSnapshot, funding *ReceiptFunding) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -219,6 +229,21 @@ func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Ad
 	// more tickets, even if a reorg moves the observed L1 clock backwards.
 	if exposed != 0 {
 		return ErrExposedRandomness
+	}
+	if funding != nil {
+		pending, err := unsettledLiability(ctx, tx, payer, funding.Recipient)
+		if err != nil {
+			return err
+		}
+		if len(tickets) == 0 {
+			pending.Add(pending, funding.FaceValue)
+		}
+		for _, ticket := range tickets {
+			pending.Add(pending, ticket.FaceValue)
+		}
+		if pending.Cmp(funding.Reserve) > 0 {
+			return pm.ErrPayerUnavailable
+		}
 	}
 	if len(tickets) > 0 {
 		if err := s.capacity(ctx, tx, tickets[0].Recipient, len(tickets)); err != nil {

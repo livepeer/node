@@ -187,10 +187,9 @@ func TestRedemptionMigrationHistoryAndRollback(t *testing.T) {
 	c, key := f.Chain(t), recoveryKey(t)
 	files, err := fs.Sub(MigrationFiles, "migrations")
 	require.NoError(t, err)
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
+	for range 5 {
+		require.NoError(t, migrations.Down(t.Context(), s.db, files))
+	}
 	// Seed a genuine v1 database, then upgrade without changing its ticket identity.
 	prepared, err := c.PrepareRedemption(t.Context(), key, big.NewInt(1), redeemTicket(ticket))
 	require.NoError(t, err)
@@ -212,10 +211,9 @@ func TestRedemptionMigrationHistoryAndRollback(t *testing.T) {
 	require.NoError(t, s.db.QueryRow("SELECT phase FROM redemption_transactions WHERE hash=?", prepared.Hash.Hex()).Scan(&phase))
 	require.Equal(t, "submitted", phase)
 	// A lossless rollback remains possible with the original representable state.
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
+	for range 5 {
+		require.NoError(t, migrations.Down(t.Context(), s.db, files))
+	}
 	require.NoError(t, migrations.Up(t.Context(), s.db, files))
 	_, err = s.db.Exec("UPDATE redemption_attempts SET phase='retryable' WHERE sig=?", ticket.Sig)
 	require.NoError(t, err)
@@ -223,9 +221,9 @@ func TestRedemptionMigrationHistoryAndRollback(t *testing.T) {
 	next.Hash = ethcommon.HexToHash("0xabcdef")
 	next.Nonce = 1
 	require.NoError(t, s.RecordPrepared(t.Context(), ticket, next))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
-	require.NoError(t, migrations.Down(t.Context(), s.db, files))
+	for range 4 {
+		require.NoError(t, migrations.Down(t.Context(), s.db, files))
+	}
 	require.ErrorContains(t, migrations.Down(t.Context(), s.db, files), "cannot_downgrade_redemption_transaction_history")
 	history, err = s.SubmittedRedemptions()
 	require.NoError(t, err)
@@ -253,13 +251,25 @@ func TestRedemptionRollbackPreservesTransactionProgress(t *testing.T) {
 			require.EqualValues(t, 1, floor)
 			files, err := fs.Sub(MigrationFiles, "migrations")
 			require.NoError(t, err)
-			require.NoError(t, migrations.Down(t.Context(), s.db, files))
-			require.NoError(t, migrations.Down(t.Context(), s.db, files))
-			require.NoError(t, migrations.Down(t.Context(), s.db, files))
+			for range 4 {
+				require.NoError(t, migrations.Down(t.Context(), s.db, files))
+			}
 			require.ErrorContains(t, migrations.Down(t.Context(), s.db, files), "cannot_downgrade_redemption_transaction_history")
 			floor, err = s.SavedNonceFloor(t.Context(), key.Address())
 			require.NoError(t, err)
 			require.EqualValues(t, 1, floor, "protected rollback must leave history intact")
 		})
 	}
+}
+
+func TestAdaptiveReserveChecksEveryWinningTicket(t *testing.T) {
+	f := newRecoveryRPC(t)
+	s, ticket := f.store(t, 9)
+	first, second := nextRecoveryTicket(ticket, 10), nextRecoveryTicket(ticket, 11)
+	reserve := new(big.Int).Mul(ticket.FaceValue, big.NewInt(2))
+	collateral := new(big.Int).Mul(reserve, big.NewInt(10))
+	funding := &ReceiptFunding{Recipient: ticket.Recipient, Reserve: reserve, FaceValue: ticket.FaceValue}
+	require.ErrorIs(t, s.StoreFundedWinningTickets(t.Context(), ticket.PayerAddress, first.RecipientRandHash, collateral, []*pm.SignedTicket{first, second}, f.CollateralSnapshot(), funding), pm.ErrPayerUnavailable)
+	require.NoError(t, s.StoreFundedWinningTickets(t.Context(), ticket.PayerAddress, first.RecipientRandHash, collateral, []*pm.SignedTicket{first}, f.CollateralSnapshot(), funding))
+	require.ErrorIs(t, s.StoreFundedWinningTickets(t.Context(), ticket.PayerAddress, second.RecipientRandHash, collateral, nil, f.CollateralSnapshot(), funding), pm.ErrPayerUnavailable)
 }

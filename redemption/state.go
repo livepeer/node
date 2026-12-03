@@ -347,7 +347,23 @@ func (s *RedeemerDB) delivery(ctx context.Context, t *pm.SignedTicket, phase str
 }
 
 func (s *RedeemerDB) unsettledLiability(ctx context.Context, tx *sql.Tx, payer common.Address) (*big.Int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`, payer.Hex())
+	return unsettledLiability(ctx, tx, payer, common.Address{})
+}
+
+func (s *RedeemerDB) RecipientLiability(ctx context.Context, payer, recipient common.Address) (*big.Int, error) {
+	return unsettledLiability(ctx, s.db, payer, recipient)
+}
+
+func unsettledLiability(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, payer, recipient common.Address) (*big.Int, error) {
+	query := `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`
+	args := []any{payer.Hex()}
+	if recipient != (common.Address{}) {
+		query += " AND w.recipient=?"
+		args = append(args, recipient.Hex())
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

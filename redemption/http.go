@@ -93,6 +93,7 @@ func Handler(s *RedeemerDB) http.Handler {
 // The ticket is nil if decoding fails. authorize must write any failure response.
 func HandlerWithAuthorization(s *RedeemerDB, authorize func(http.ResponseWriter, *http.Request, *TicketJSON) bool) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /fee-estimate", s.feeEstimateHandler())
 	slots := make(chan struct{}, 32)
 	mux.HandleFunc("POST /tickets", func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -167,10 +168,11 @@ func (e *Rejection) Error() string {
 }
 
 type HTTPDestination struct {
-	endpoint string
-	client   *http.Client
-	binding  Binding
-	headers  http.Header
+	endpoint    string
+	feeEndpoint string
+	client      *http.Client
+	binding     Binding
+	headers     http.Header
 }
 
 func NewHTTPDestination(u *url.URL, policy destination.Policy, b Binding, headers ...http.Header) (*HTTPDestination, error) {
@@ -182,12 +184,16 @@ func NewHTTPDestination(u *url.URL, policy destination.Policy, b Binding, header
 	if err != nil {
 		return nil, err
 	}
+	feeEndpoint, err := url.JoinPath(normalized.String(), "fee-estimate")
+	if err != nil {
+		return nil, err
+	}
 	client := &http.Client{Transport: policy.Transport(15 * time.Second), Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	h := make(http.Header)
 	if len(headers) > 0 && headers[0] != nil {
 		h = headers[0].Clone()
 	}
-	return &HTTPDestination{endpoint: endpoint, client: client, binding: b, headers: h}, nil
+	return &HTTPDestination{endpoint: endpoint, feeEndpoint: feeEndpoint, client: client, binding: b, headers: h}, nil
 }
 
 func (d *HTTPDestination) Close() { d.client.CloseIdleConnections() }
