@@ -229,8 +229,8 @@ func mayHavePayerLogs(block *miniHeader, addresses []common.Address) bool {
 }
 
 // Range polling follows Rafał Leszko's go-livepeer block watcher (907247e74206).
-// The ranged path relies on provider log completeness and verifies the candidate
-// after fetching logs. The pinned path links every block back to the anchor.
+// Ranged logs rely on the provider returning complete history for the verified
+// candidate's chain. The pinned path links every block back to the anchor.
 func (o *PaymentObserver) payerChanges(ctx context.Context, prior, head *miniHeader, snapshot ChainSnapshot, continuous, ranged bool) (map[common.Address]bool, payerCacheUpdate) {
 	if !continuous {
 		return nil, resetPayers
