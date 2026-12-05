@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -513,6 +515,67 @@ func TestPaidFailureOutcomes(t *testing.T) {
 		})
 	}
 
+}
+
+func TestAdaptiveChallengeAndRefreshFundingFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		funds  func(pm.PayerFunds) (pm.PayerFunds, error)
+		status int
+	}{
+		{"payer RPC", func(pm.PayerFunds) (pm.PayerFunds, error) {
+			return pm.PayerFunds{}, errors.New("RPC unavailable")
+		}, http.StatusBadGateway},
+		{"empty deposit", func(funds pm.PayerFunds) (pm.PayerFunds, error) {
+			funds.Deposit.SetInt64(0)
+			return funds, nil
+		}, http.StatusBadRequest},
+		{"unlocking funds", func(funds pm.PayerFunds) (pm.PayerFunds, error) {
+			funds.WithdrawRound.Add(funds.Snapshot.Round, big.NewInt(1))
+			return funds, nil
+		}, http.StatusBadRequest},
+		{"reserve committed to a pending win", func(funds pm.PayerFunds) (pm.PayerFunds, error) {
+			funds.Reserve.SetInt64(10)
+			return funds, nil
+		}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy, chain, key, _ := newRecipientTestEngine(t)
+			require.NoError(t, receiveRecipientPayment(t, legacy, key, issueRecipientParams(t, legacy, key), 1))
+			sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+			engine, err := NewAdaptivePaymentEngine(legacy.store, chain, legacy.recipient, big.NewInt(100), sizing)
+			require.NoError(t, err)
+			registry, server := reviewServer(t, "http://127.0.0.1:1")
+			defer server.Close()
+			registry.SetWeiPerUSD(big.NewRat(1, 1))
+			require.NoError(t, registry.AddStatic(StaticRunner{ID: "runner", App: "model", Mode: "single-shot", RunnerURL: "http://127.0.0.1:1", Capacity: 1, PriceInfo: priceInfo{Price: "9", Currency: "usd", Unit: "fixed"}}))
+			server.SetPayment(engine)
+			payer := crypto.PubkeyToAddress(key.PublicKey).Hex()
+			requestChallenge := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, "/apps/runner/app", nil)
+				request.Header.Set("Livepeer-Payer-Address", payer)
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, request)
+				return response
+			}
+			response := requestChallenge()
+			require.Equal(t, http.StatusPaymentRequired, response.Code, response.Body.String())
+			var original Challenge
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &original))
+
+			chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) { return tc.funds(funds) }
+			response = requestChallenge()
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			require.Len(t, engine.sessions, 1, "a failed challenge must leave the session map unchanged")
+			refresh := mustJSON(t, map[string]string{"sender": payer, "manifest_id": original.ManifestID})
+			response = httptest.NewRecorder()
+			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/refresh-payment", bytes.NewReader(refresh)))
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			current, err := engine.ChallengeForManifest("runner", original.ManifestID, registry.service)
+			require.NoError(t, err)
+			require.Equal(t, original, current)
+		})
+	}
 }
 
 func TestLiveChargeObservesOnlyDebitAttempts(t *testing.T) {

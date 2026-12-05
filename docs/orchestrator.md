@@ -154,9 +154,9 @@ Set `TicketFaceValue` high enough to cover typical redemption costs on your
 chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on
 a fixed Arbitrum redemption cost estimate of 0.000012 ETH and a 0.5% gas target.
 
-Fixed-price quotes use the fewest tickets that cover the price, up to 100.
-If rounding blocks a quote at an EV ceiling, Node tries a smaller payout
-that can encode the exact EV.
+Fixed-price quotes use the fewest tickets that cover the price at the funded
+face value, up to 100. If rounding at an EV ceiling rules out every batch at
+that face value, Node tries a smaller payout that can encode the exact EV.
 Metered tickets target `MeteredTicketSeconds` seconds of quoted usage (default
 3). The signer bills elapsed time and carries forward credit. Set `MaxTicketEV`
 and `MaxBatchEV` to match the signer's limits, in wei. Their defaults are

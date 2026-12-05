@@ -109,6 +109,18 @@ func TestQuoteAtExactBatchEVLimit(t *testing.T) {
 	require.ErrorIs(t, err, errQuoteUnpayable)
 }
 
+func TestQuoteKeepsFundedFaceValueWhenBatchFits(t *testing.T) {
+	sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+	baseline := big.NewInt(2_400_000_000_000_000)
+	reserve := new(big.Int).Mul(baseline, big.NewInt(2))
+	face, odds, err := sizing.ticketTerms(baseline, reserve, 3_000_000_000_000, "fixed")
+	require.NoError(t, err)
+	require.Equal(t, baseline, face)
+	count, err := pm.RemoteBatchSize(pm.TicketParams{FaceValue: face, WinProb: odds}, sizing.MaxTicketEV, new(big.Rat))
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+}
+
 func TestExactTicketAtTightFundingLimit(t *testing.T) {
 	const composite = 1_000_003 * 1_000_033
 	for _, tt := range []struct {
