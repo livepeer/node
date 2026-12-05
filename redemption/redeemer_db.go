@@ -244,17 +244,12 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 		// are stored as liability.
 		count, recipient = funding.BatchSize, funding.Recipient
 		exposure := new(big.Int).Mul(funding.FaceValue, big.NewInt(int64(count)))
-		for _, limit := range []struct {
-			recipient ethcommon.Address
-			funds     *big.Int
-		}{{recipient, funding.Reserve}, {ethcommon.Address{}, collateral}} {
-			pending, err := unsettledLiability(ctx, tx, payer, limit.recipient)
-			if err != nil {
-				return err
-			}
-			if pending.Add(pending, exposure).Cmp(limit.funds) > 0 {
-				return pm.ErrPayerUnavailable
-			}
+		available, err := availableCollateral(ctx, tx, payer, recipient, funding.Reserve, collateral)
+		if err != nil {
+			return err
+		}
+		if exposure.Cmp(available) > 0 {
+			return pm.ErrPayerUnavailable
 		}
 	}
 	if count > 0 {

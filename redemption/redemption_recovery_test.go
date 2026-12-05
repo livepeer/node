@@ -1011,12 +1011,13 @@ func TestCollateralWatermarkSurvivesSettlementAndRestart(t *testing.T) {
 	admit := func(snapshot eth.ChainSnapshot) error {
 		return store.StoreWinningTickets(t.Context(), ticket.PayerAddress, next.RecipientRandHash, new(big.Int).Set(ticket.FaceValue), []*pm.SignedTicket{next}, snapshot)
 	}
-	liability := func(snapshot eth.ChainSnapshot) (*big.Int, error) {
-		return store.RecipientLiability(t.Context(), ticket.PayerAddress, ticket.Recipient, snapshot)
+	availableCollateral := func(snapshot eth.ChainSnapshot) (*big.Int, error) {
+		funds := pm.PayerFunds{Deposit: ticket.FaceValue, Reserve: ticket.FaceValue, Snapshot: snapshot}
+		return store.AvailableCollateral(t.Context(), ticket.PayerAddress, ticket.Recipient, funds)
 	}
-	pending, err := liability(captured)
+	available, err := availableCollateral(captured)
 	require.NoError(t, err)
-	require.Equal(t, ticket.FaceValue, pending)
+	require.Zero(t, available.Sign())
 	require.ErrorContains(t, store.finishTicket(t.Context(), ticket.Sig, "used", ""), "block evidence required")
 	_, err = store.db.Exec(`CREATE TRIGGER fail_settlement BEFORE UPDATE OF redeemed_at ON winning_tickets BEGIN SELECT RAISE(ABORT,'storage failure'); END`)
 	require.NoError(t, err)
@@ -1038,13 +1039,13 @@ func TestCollateralWatermarkSurvivesSettlementAndRestart(t *testing.T) {
 	wrongFork := settled
 	wrongFork.BlockHash = common.HexToHash("0xbad")
 	require.ErrorIs(t, admit(wrongFork), pm.ErrPayerUnavailable)
-	_, err = liability(captured)
+	_, err = availableCollateral(captured)
 	require.ErrorIs(t, err, eth.ErrObservationUnavailable)
-	_, err = liability(wrongFork)
+	_, err = availableCollateral(wrongFork)
 	require.ErrorIs(t, err, eth.ErrObservationUnavailable)
-	pending, err = liability(settled)
+	available, err = availableCollateral(settled)
 	require.NoError(t, err)
-	require.Zero(t, pending.Sign())
+	require.Equal(t, ticket.FaceValue, available)
 	require.ErrorContains(t, store.finishTicket(t.Context(), ticket.Sig, "used", "", wrongFork), "conflicting finalized")
 	require.NoError(t, admit(settled), "post-settlement collateral can cover the next winner")
 	require.Error(t, admit(settled), "durable settlement must retain signature replay protection")

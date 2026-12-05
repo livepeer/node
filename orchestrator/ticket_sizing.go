@@ -55,19 +55,18 @@ func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, p
 	if err := pm.ValidatePayerFunds(funds); err != nil {
 		return pm.ChainSnapshot{}, nil, nil, fmt.Errorf("%w: %v", pm.ErrPayerUnavailable, err)
 	}
-	pending, err := e.store.RecipientLiability(ctx, payer, e.recipient, funds.Snapshot)
+	available, err := e.store.AvailableCollateral(ctx, payer, e.recipient, funds)
 	if err != nil {
 		return pm.ChainSnapshot{}, nil, nil, err
 	}
-	reserve := new(big.Int).Sub(funds.Reserve, pending)
-	if reserve.Sign() <= 0 {
+	if available.Sign() <= 0 {
 		return pm.ChainSnapshot{}, nil, nil, pm.ErrPayerUnavailable
 	}
 	deposit := new(big.Int).Quo(funds.Deposit, big.NewInt(e.sizing.DepositMultiplier))
 	if deposit.Sign() <= 0 {
 		return pm.ChainSnapshot{}, nil, nil, pm.ErrPayerUnavailable
 	}
-	face, odds, err := e.sizing.ticketTerms(minBigInt(e.faceValue, deposit), reserve, price, unit)
+	face, odds, err := e.sizing.ticketTerms(minBigInt(e.faceValue, deposit), available, price, unit)
 	return funds.Snapshot, face, odds, err
 }
 
@@ -78,7 +77,7 @@ func minBigInt(a, b *big.Int) *big.Int {
 	return b
 }
 
-func (s TicketSizing) ticketTerms(faceLimit, reserve *big.Int, price int64, unit string) (*big.Int, *big.Int, error) {
+func (s TicketSizing) ticketTerms(faceLimit, available *big.Int, price int64, unit string) (*big.Int, *big.Int, error) {
 	metered := unit == "seconds"
 	fee := big.NewRat(price, 1)
 	var meteredEV *big.Rat
@@ -87,7 +86,7 @@ func (s TicketSizing) ticketTerms(faceLimit, reserve *big.Int, price int64, unit
 		fee.Mul(fee, big.NewRat(pm.InitialLivePaymentSeconds, 1))
 	}
 	// A batch's EV is strictly below its total face value.
-	if fee.Cmp(s.MaxBatchEV) > 0 || fee.Num().Cmp(reserve) >= 0 {
+	if fee.Cmp(s.MaxBatchEV) > 0 || fee.Num().Cmp(available) >= 0 {
 		return nil, nil, errQuoteUnpayable
 	}
 	type exactQuote struct {
@@ -98,7 +97,7 @@ func (s TicketSizing) ticketTerms(faceLimit, reserve *big.Int, price int64, unit
 	minimumFace := big.NewInt(max(1, s.MinFaceValue))
 	for count := int64(1); count <= pm.MaxTicketBatchSize; count++ {
 		// Every ticket in the quoted batch may win.
-		face := minBigInt(faceLimit, new(big.Int).Quo(reserve, big.NewInt(count)))
+		face := minBigInt(faceLimit, new(big.Int).Quo(available, big.NewInt(count)))
 		if face.Cmp(minimumFace) < 0 {
 			break
 		}

@@ -144,7 +144,9 @@ fixed request. Hourly discovery prices are normalized to USD and wei per second.
 Node sizes tickets when it issues or refreshes paid session parameters. It
 starts from `TicketFaceValue` and caps the payout by the payer's deposit divided
 by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve
-after locally known unsettled wins.
+after locally known unsettled wins. The payer's deposit plus that reserve must
+also cover the batch and their unsettled wins across all recipients in the
+payment database.
 Available reserve must cover every ticket winning in a fixed-price quote or a
 metered session's ten-second opening batch. On receipt, Node checks that funding
 and queue capacity can cover the full batch, including for metered top-ups.

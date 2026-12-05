@@ -577,6 +577,28 @@ func TestAdaptiveChallengeAndRefreshFundingFailures(t *testing.T) {
 	}
 }
 
+func TestQuoteAccountsForOtherRecipientLiability(t *testing.T) {
+	legacy, chain, key, _ := newRecipientTestEngine(t)
+	info := issueRecipientParams(t, legacy, key)
+	var nonces []uint32
+	for nonce := uint32(1); nonce <= 16; nonce++ {
+		nonces = append(nonces, nonce)
+	}
+	require.NoError(t, receiveRecipientPayment(t, legacy, key, info, nonces...))
+
+	chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+		funds.Deposit.SetInt64(100)
+		funds.Reserve.SetInt64(100)
+		return funds, nil
+	}
+	sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+	engine, err := NewAdaptivePaymentEngine(legacy.store, chain, ethcommon.HexToAddress("0x5678"), big.NewInt(100), sizing)
+	require.NoError(t, err)
+	quote := issueRecipientParams(t, engine, key)
+	require.Equal(t, big.NewInt(40).Bytes(), quote.TicketParams.FaceValue)
+	require.NoError(t, receiveRecipientPayment(t, engine, key, quote, 1))
+}
+
 func TestLiveChargeObservesOnlyDebitAttempts(t *testing.T) {
 	e, _, key, _ := newRecipientTestEngine(t)
 	e.metrics = observability.New("orchestrator")
