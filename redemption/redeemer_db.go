@@ -205,9 +205,10 @@ func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Ad
 type ReceiptFunding struct {
 	Recipient          ethcommon.Address
 	Reserve, FaceValue *big.Int
+	BatchSize          int
 }
 
-// StoreFundedWinningTickets also checks the recipient's reserve when funding is present.
+// StoreFundedWinningTickets checks the full batch when funding is present.
 func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcommon.Address, randHash ethcommon.Hash, collateral *big.Int, tickets []*pm.SignedTicket, snapshot pm.ChainSnapshot, funding *ReceiptFunding) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -230,23 +231,34 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 	if exposed != 0 {
 		return ErrExposedRandomness
 	}
+	count := len(tickets)
+	var recipient ethcommon.Address
+	if count > 0 {
+		recipient = tickets[0].Recipient
+	}
 	if funding != nil {
-		pending, err := unsettledLiability(ctx, tx, payer, funding.Recipient)
-		if err != nil {
-			return err
+		if funding.BatchSize < count || funding.BatchSize < 1 || funding.BatchSize > pm.MaxTicketBatchSize {
+			return errors.New("invalid receipt batch size")
 		}
-		if len(tickets) == 0 {
-			pending.Add(pending, funding.FaceValue)
-		}
-		for _, ticket := range tickets {
-			pending.Add(pending, ticket.FaceValue)
-		}
-		if pending.Cmp(funding.Reserve) > 0 {
-			return pm.ErrPayerUnavailable
+		// Check worst-case exposure for the signed batch. Only actual winners
+		// are stored as liability.
+		count, recipient = funding.BatchSize, funding.Recipient
+		exposure := new(big.Int).Mul(funding.FaceValue, big.NewInt(int64(count)))
+		for _, limit := range []struct {
+			recipient ethcommon.Address
+			funds     *big.Int
+		}{{recipient, funding.Reserve}, {ethcommon.Address{}, collateral}} {
+			pending, err := unsettledLiability(ctx, tx, payer, limit.recipient)
+			if err != nil {
+				return err
+			}
+			if pending.Add(pending, exposure).Cmp(limit.funds) > 0 {
+				return pm.ErrPayerUnavailable
+			}
 		}
 	}
-	if len(tickets) > 0 {
-		if err := s.capacity(ctx, tx, tickets[0].Recipient, len(tickets)); err != nil {
+	if count > 0 {
+		if err := s.capacity(ctx, tx, recipient, count); err != nil {
 			return err
 		}
 	}
@@ -255,12 +267,14 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 			return err
 		}
 	}
-	pending, err := unsettledLiability(ctx, tx, payer, ethcommon.Address{})
-	if err != nil {
-		return err
-	}
-	if pending.Cmp(collateral) > 0 {
-		return pm.ErrPayerUnavailable
+	if funding == nil {
+		pending, err := unsettledLiability(ctx, tx, payer, ethcommon.Address{})
+		if err != nil {
+			return err
+		}
+		if pending.Cmp(collateral) > 0 {
+			return pm.ErrPayerUnavailable
+		}
 	}
 	if err := snapshot.Validate(); err != nil {
 		return err

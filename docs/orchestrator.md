@@ -146,9 +146,9 @@ starts from `TicketFaceValue` and caps the payout by the payer's deposit divided
 by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve
 after locally known unsettled wins.
 Available reserve must cover every ticket winning in a fixed-price quote or a
-metered session's ten-second opening batch. Node checks funding again when it
-receives tickets. Later metered top-ups may have more tickets than the opening
-batch.
+metered session's ten-second opening batch. On receipt, Node checks that funding
+and queue capacity can cover the full batch, including for metered top-ups.
+Only winning tickets count toward outstanding liability after admission.
 
 Set `TicketFaceValue` high enough to cover typical redemption costs on your
 chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on

@@ -354,7 +354,9 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	balance := new(big.Rat).Add(session.balance, batchCredit)
 	var funding *redemption.ReceiptFunding
 	if e.sizing != nil {
-		funding = &redemption.ReceiptFunding{Recipient: e.recipient, Reserve: funds.Reserve, FaceValue: params.FaceValue}
+		funding = &redemption.ReceiptFunding{
+			Recipient: e.recipient, Reserve: funds.Reserve, FaceValue: params.FaceValue, BatchSize: len(payment.PayerParams),
+		}
 	}
 	if err := e.store.storeWinningTickets(ctx, payer, params.RecipientRandHash, funds, winners, funding); err != nil {
 		return ethcommon.Address{}, nil, err

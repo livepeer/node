@@ -186,7 +186,7 @@ func TestAdaptiveQuotesWithSigner(t *testing.T) {
 	open, err := s.preparePayment(t.Context(), "live", "live", live, paymentState{}, -1, now)
 	require.NoError(t, err)
 	require.Equal(t, 4, open.Usage.NumTickets)
-	chain.reserve = baseline - 1
+	chain.reserve = baseline // A single payout still fits, but the opening batch does not.
 	require.ErrorIs(t, receive(open), pm.ErrPayerUnavailable)
 	chain.reserve = 1e16
 	require.NoError(t, receive(open))
