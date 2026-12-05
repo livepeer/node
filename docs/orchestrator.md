@@ -153,6 +153,8 @@ Only winning tickets count toward outstanding liability after admission.
 Set `TicketFaceValue` high enough to cover typical redemption costs on your
 chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on
 a fixed Arbitrum redemption cost estimate of 0.000012 ETH and a 0.5% gas target.
+On Arbitrum One, Node requires a payout above that estimated cost. The redeemer
+checks the actual transaction cost estimate again before submitting.
 
 Fixed-price quotes use the fewest tickets that cover the price at the funded
 face value, up to 100. If rounding at an EV ceiling rules out every batch at

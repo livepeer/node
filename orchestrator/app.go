@@ -91,6 +91,9 @@ func (p Params) paymentsRequested() bool {
 
 func (p Params) ticketSizing() TicketSizing {
 	sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+	if p.ChainID != nil && *p.ChainID == 42161 {
+		sizing.MinFaceValue = arbitrumRedemptionFeeWei + 1
+	}
 	if p.MaxTicketEV != nil {
 		sizing.MaxTicketEV = p.MaxTicketEV
 	}

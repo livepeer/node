@@ -121,6 +121,18 @@ func TestQuoteKeepsFundedFaceValueWhenBatchFits(t *testing.T) {
 	require.Equal(t, 2, count)
 }
 
+func TestArbitrumQuotesRequireFaceAboveEstimatedFee(t *testing.T) {
+	sizing := Params{ChainID: new(uint64(42161))}.ticketSizing()
+	baseline := big.NewInt(2_400_000_000_000_000)
+	reserve := big.NewInt(arbitrumRedemptionFeeWei)
+	_, _, err := sizing.ticketTerms(baseline, reserve, 1_000_000_000, "fixed")
+	require.ErrorIs(t, err, errQuoteUnpayable)
+	reserve.Add(reserve, big.NewInt(1))
+	face, _, err := sizing.ticketTerms(baseline, reserve, 1_000_000_000, "fixed")
+	require.NoError(t, err)
+	require.Equal(t, reserve, face)
+}
+
 func TestExactTicketAtTightFundingLimit(t *testing.T) {
 	const composite = 1_000_003 * 1_000_033
 	for _, tt := range []struct {
@@ -139,6 +151,12 @@ func TestExactTicketAtTightFundingLimit(t *testing.T) {
 			require.Equal(t, big.NewInt(tt.face), face)
 			ev := new(big.Rat).SetFrac(new(big.Int).Mul(face, odds), maxWinProb)
 			require.Zero(t, ev.Cmp(ceiling))
+
+			if tt.reserve == tt.limit {
+				sizing.MinFaceValue = tt.limit
+				_, _, err = sizing.ticketTerms(big.NewInt(tt.limit), big.NewInt(tt.reserve), tt.price, "fixed")
+				require.ErrorIs(t, err, errQuoteUnpayable, "exact odds must not reduce the face below the minimum")
+			}
 		})
 	}
 }

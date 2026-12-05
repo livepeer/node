@@ -14,7 +14,11 @@ import (
 type TicketSizing struct {
 	pm.PayerPolicy
 	MeteredTicketSeconds int64
+	MinFaceValue         int64
 }
+
+// Fixed estimate from finalized Arbitrum One redemption receipts.
+const arbitrumRedemptionFeeWei int64 = 12_000_000_000_000
 
 func (s TicketSizing) validate() error {
 	if s.MeteredTicketSeconds < 1 {
@@ -91,10 +95,11 @@ func (s TicketSizing) ticketTerms(faceLimit, reserve *big.Int, price int64, unit
 		ev        *big.Rat
 	}
 	var exactQuotes []exactQuote
+	minimumFace := big.NewInt(max(1, s.MinFaceValue))
 	for count := int64(1); count <= pm.MaxTicketBatchSize; count++ {
 		// Every ticket in the quoted batch may win.
 		face := minBigInt(faceLimit, new(big.Int).Quo(reserve, big.NewInt(count)))
-		if face.Sign() == 0 {
+		if face.Cmp(minimumFace) < 0 {
 			break
 		}
 		tickets := big.NewRat(count, 1)
@@ -122,7 +127,7 @@ func (s TicketSizing) ticketTerms(faceLimit, reserve *big.Int, price int64, unit
 	feeDivisors := divisorsFromPrimes(primeFactors(fee.Num()))
 	for _, quote := range exactQuotes {
 		face := exactTicketFace(quote.ev, quote.faceLimit, feeDivisors)
-		if face != nil {
+		if face != nil && face.Cmp(minimumFace) >= 0 {
 			if odds := selectTicketOdds(face, quote.ev, quote.ev, meteredEV); odds != nil {
 				return face, odds, nil
 			}
