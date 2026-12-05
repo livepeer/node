@@ -100,6 +100,12 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 		if selector("ticketValidityPeriod()") {
 			result = fmt.Sprintf("0x%064x", f.Validity)
 		}
+		if selector("currentRoundStartBlock()") {
+			result = fmt.Sprintf("0x%064x", 0)
+		}
+		if selector("roundLength()") {
+			result = fmt.Sprintf("0x%064x", 100000)
+		}
 		if selector("isActiveTranscoder(address)") {
 			f.ActiveRecipient = common.HexToAddress(call.Input[len(call.Input)-40:])
 			if f.ActiveError {

@@ -104,22 +104,24 @@ func (c PaymentChain) FinalizedReceipt(ctx context.Context, hash ethcommon.Hash)
 type paymentContracts struct{ rounds, broker, bonding ethcommon.Address }
 
 type ChainSnapshot struct {
-	Block                *big.Int // Protocol L1 block, including on Arbitrum.
-	Number               *big.Int // Execution-chain height, distinct from the L1 clock.
-	BlockHash            ethcommon.Hash
-	Round                *big.Int // Last initialized round.
-	RoundHash            ethcommon.Hash
-	TicketValidityPeriod *big.Int // TicketBroker validity period at this block.
-	CurrentRound         *big.Int // Protocol round; may exceed the initialized Round.
-	source               *Contracts
-	blockReference       map[string]any
-	addresses            paymentContracts
-	observer             *PaymentObserver
-	generation           uint64
-	observedAt           time.Time
-	blockTime            time.Time
-	recipientActive      bool
-	recipientErr         error
+	Block                  *big.Int // Protocol L1 block, including on Arbitrum.
+	Number                 *big.Int // Execution-chain height, distinct from the L1 clock.
+	BlockHash              ethcommon.Hash
+	Round                  *big.Int // Last initialized round.
+	RoundHash              ethcommon.Hash
+	TicketValidityPeriod   *big.Int // TicketBroker validity period at this block.
+	CurrentRound           *big.Int // Protocol round; may exceed the initialized Round.
+	CurrentRoundStartBlock *big.Int // Protocol L1 block at the start of CurrentRound.
+	RoundLength            *big.Int // Protocol L1 blocks per round.
+	source                 *Contracts
+	blockReference         map[string]any
+	addresses              paymentContracts
+	observer               *PaymentObserver
+	generation             uint64
+	observedAt             time.Time
+	blockTime              time.Time
+	recipientActive        bool
+	recipientErr           error
 }
 
 func (c PaymentChain) Snapshot(ctx context.Context) (ChainSnapshot, error) {
@@ -127,7 +129,11 @@ func (c PaymentChain) Snapshot(ctx context.Context) (ChainSnapshot, error) {
 		return c.Observer.Snapshot(ctx)
 	}
 	at := time.Now()
-	snapshot, err := c.RedemptionSnapshot(ctx, "latest")
+	header, err := c.Contracts.RPC.header(ctx, "latest")
+	if err != nil {
+		return ChainSnapshot{}, err
+	}
+	snapshot, err := c.snapshotAt(ctx, header, true)
 	snapshot.observedAt = at
 	return snapshot, err
 }
@@ -154,7 +160,7 @@ func (a *paymentContracts) registry() [3]paymentContractAddress {
 	return [3]paymentContractAddress{{"roundsManager", &a.rounds}, {"ticketBroker", &a.broker}, {"bondingManager", &a.bonding}}
 }
 
-func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader) (ChainSnapshot, error) {
+func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader, withRoundTiming bool) (ChainSnapshot, error) {
 	if header.Hash == (ethcommon.Hash{}) || header.Number == nil {
 		return ChainSnapshot{}, errors.New("invalid chain header")
 	}
@@ -182,6 +188,14 @@ func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader) (Chain
 	if err := snapshot.validateMetadata(); err != nil {
 		return ChainSnapshot{}, err
 	}
+	if withRoundTiming {
+		if err := c.Contracts.readSnapshot(ctx, ref, snapshot.roundTimingReads(snapshot.addresses.rounds)...); err != nil {
+			return ChainSnapshot{}, errors.Join(ErrObservationUnavailable, err)
+		}
+		if !snapshot.validRoundTiming() {
+			return ChainSnapshot{}, ErrObservationUnavailable
+		}
+	}
 	return snapshot, nil
 }
 
@@ -202,6 +216,33 @@ func (s ChainSnapshot) validateMetadata() error {
 	default:
 		return nil
 	}
+}
+
+func (s ChainSnapshot) validRoundTiming() bool {
+	if s.Block == nil || s.CurrentRoundStartBlock == nil || s.CurrentRoundStartBlock.Sign() < 0 ||
+		s.RoundLength == nil || s.RoundLength.Sign() <= 0 || s.RoundLength.BitLen() > 256 {
+		return false
+	}
+	elapsed := new(big.Int).Sub(s.Block, s.CurrentRoundStartBlock)
+	return elapsed.Sign() >= 0 && elapsed.Cmp(s.RoundLength) < 0
+}
+
+// TicketRedemptionDeadline returns the first protocol L1 block in which the
+// ticket is expired under this snapshot's round schedule, or nil if unknown.
+func (s ChainSnapshot) TicketRedemptionDeadline(creationRound int64) *big.Int {
+	if !s.ValidTicketRound(creationRound) || s.CurrentRound.Cmp(s.Round) < 0 ||
+		s.TicketValidityPeriod.Sign() <= 0 || !s.validRoundTiming() {
+		return nil
+	}
+	remainingRounds := big.NewInt(creationRound)
+	remainingRounds.Add(remainingRounds, s.TicketValidityPeriod)
+	remainingRounds.Sub(remainingRounds, s.CurrentRound)
+	deadline := remainingRounds.Mul(remainingRounds, s.RoundLength)
+	deadline.Add(deadline, s.CurrentRoundStartBlock)
+	if deadline.BitLen() > 256 {
+		return nil
+	}
+	return deadline
 }
 
 // SenderInfo is a coherent view of a sender's collateral and the amount of

@@ -235,6 +235,10 @@ func (s *Server) refreshPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	challenge, err := s.payment.RefreshChallenge(r.Context(), request.ManifestID, ethcommon.HexToAddress(request.PayerAddress), s.registry.service)
+	if errors.Is(err, errPaymentChallengeUnavailable) || errors.Is(err, eth.ErrObservationUnavailable) {
+		fail(w, http.StatusBadGateway, errPaymentChallengeUnavailable.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, ErrMissingChallenge) || errors.Is(err, ErrInvalidPayment) {
 			fail(w, http.StatusNotFound, "payment challenge not found")

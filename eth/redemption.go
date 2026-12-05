@@ -23,7 +23,7 @@ func (c PaymentChain) RedemptionSnapshot(ctx context.Context, tag string) (Chain
 	if err != nil {
 		return ChainSnapshot{}, err
 	}
-	return c.snapshotAt(ctx, header)
+	return c.snapshotAt(ctx, header, false)
 }
 
 func (s ChainSnapshot) TicketExpired(creation int64) bool {
