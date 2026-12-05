@@ -79,10 +79,13 @@ metadata/GPU fields.
 Known fields must use the documented casing and types. Discovery skips malformed
 records, including duplicate keys and invalid Unicode.
 Discovery preserves complete runner records. `nodes` lists successfully queried,
-non-evicted sources, and `queried_at` records each source's last successful query
-time. Empty node and runner lists are omitted. With neither to advertise, discovery
-returns `[]`. See [discovery setup](discovery.md) for caching,
-advertising switches, limits, and metrics.
+non-evicted sources, with `queried_at` recording each source's last successful
+query time. Each advertised `url` strips any query and an exact final
+`/discovery` path segment (including percent-encoded spellings), while retaining
+other paths and trailing slashes. Empty node and runner lists are omitted. With
+neither to advertise, discovery returns `[]`. See
+[discovery setup](discovery.md) for caching, advertising switches, limits, and
+metrics.
 
 `observed_at` is an RFC3339 timestamp, allowing fractional seconds. Orchestrators
 stamp local runners at response time; discovery preserves that timestamp.
