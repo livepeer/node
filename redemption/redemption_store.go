@@ -335,12 +335,6 @@ func (s *RedeemerDB) finishTicket(ctx context.Context, sig []byte, phase string,
 			return err
 		}
 	}
-	var feeHashes string
-	var feeErr error
-	if phase == "used" {
-		feeErr = tx.QueryRowContext(ctx, `SELECT json_group_array(hash) FROM redemption_transactions
- WHERE sig=? AND phase NOT IN ('confirmed','reverted','superseded')`, sig).Scan(&feeHashes)
-	}
 	if phase == "confirmed" || phase == "used" {
 		if _, err := tx.ExecContext(ctx, "UPDATE ticket_state SET settled=1,settlement='used' WHERE hash=(SELECT ticket_hash FROM winning_tickets WHERE sig=?)", sig); err != nil {
 			return err
@@ -359,15 +353,6 @@ func (s *RedeemerDB) finishTicket(ctx context.Context, sig []byte, phase string,
 	}
 	if err := commit(); err != nil {
 		return err
-	}
-	if phase == "used" {
-		if feeErr == nil && feeHashes != "[]" {
-			_, feeErr = s.db.ExecContext(ctx, `INSERT INTO redemption_fee_samples(hash,block_time)
- SELECT value,? FROM json_each(?) WHERE true ON CONFLICT(hash) DO NOTHING`, time.Now().Unix(), feeHashes)
-		}
-		if feeErr != nil && s.logger != nil {
-			s.logger.Warn("redemption fee queue write failed", "event", "redemption_fee", "error", feeErr)
-		}
 	}
 	if s.metrics != nil && observationErr == nil {
 		if oldPhase != phase {

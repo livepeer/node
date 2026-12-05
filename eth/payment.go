@@ -68,39 +68,31 @@ func (c PaymentChain) activeAt(ctx context.Context, address, recipient ethcommon
 
 // FinalizedReceipt retains canonical inclusion evidence for durable collateral admission.
 func (c PaymentChain) FinalizedReceipt(ctx context.Context, hash ethcommon.Hash) (*types.Receipt, error) {
-	receipt, _, err := c.FinalizedReceiptWithTime(ctx, hash)
-	return receipt, err
-}
-
-func (c PaymentChain) FinalizedReceiptWithTime(ctx context.Context, hash ethcommon.Hash) (*types.Receipt, time.Time, error) {
 	receipt, err := c.Contracts.RPC.TransactionReceipt(ctx, hash)
 	if errors.Is(err, ethereum.NotFound) {
-		return nil, time.Time{}, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
 	finalized, err := c.Contracts.RPC.header(ctx, "finalized")
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
 	if finalized.Number == nil {
-		return nil, time.Time{}, errors.New("invalid finalized header")
+		return nil, errors.New("invalid finalized header")
 	}
 	if (*big.Int)(finalized.Number).Cmp(receipt.BlockNumber) < 0 {
-		return nil, time.Time{}, nil
+		return nil, nil
 	}
 	canonical, err := c.Contracts.RPC.header(ctx, hexutil.EncodeBig(receipt.BlockNumber))
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
 	if canonical.Hash != receipt.BlockHash {
-		return nil, time.Time{}, nil
+		return nil, nil
 	}
-	if canonical.Timestamp == nil {
-		return receipt, time.Time{}, nil
-	}
-	return receipt, time.Unix(int64(*canonical.Timestamp), 0), nil
+	return receipt, nil
 }
 
 // Address retention adapts livepeer/go-livepeer eth/client.go setContracts at

@@ -512,7 +512,6 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	metricsMux.Handle("GET /metrics", registry.metrics.Handler())
 	ctx, cancel := signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	var readFeeEstimate func(context.Context) (*redemption.FeeEstimate, error)
 	if engine != nil {
 		var target redemption.Destination
 		if p.RedeemerURL != nil {
@@ -530,14 +529,12 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			}
 			defer remote.Close()
 			target = remote
-			readFeeEstimate = remote.FeeEstimate
 		} else {
 			local, e := redemption.NewChainDestination(eth.WithRPCWork(ctx, "background"), redeemerDB.RedeemerDB, paymentChain, redeemerKey, paymentChainID, redemption.RedemptionOptions{Timeout: p.RedeemerTxTimeout, MaxReplacements: p.RedeemerMaxTxReplacements})
 			if e != nil {
 				return e
 			}
 			target = local
-			readFeeEstimate = redeemerDB.FeeEstimate
 		}
 		redemptionWorker, err = redemption.NewWorker(redeemerDB.RedeemerDB, paymentChain, target)
 		if err != nil {
@@ -574,19 +571,6 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	workers.Go(func() { app.runO2RKeepalives(ctx, 10*time.Second) })
 	if engine != nil {
 		workers.Go(func() { observedChain.Observer.Run(ctx) })
-		startWorker(time.Minute, 5*time.Second, func(ctx context.Context) {
-			fee, err := readFeeEstimate(ctx)
-			if err != nil {
-				registry.metrics.Add("payment_fee_estimate_errors_total", 1, nil)
-				return
-			}
-			if fee != nil {
-				if limit := time.Now().Add(5 * time.Minute); fee.ExpiresAt.After(limit) {
-					fee.ExpiresAt = limit
-				}
-			}
-			engine.redemptionFee.Store(fee)
-		})
 		startWorker(p.HeartbeatInterval, 30*time.Second, func(ctx context.Context) {
 			readiness.check(ctx, redeemerDB, observedChain, engine, registry.metrics, logger)
 		})
@@ -608,9 +592,8 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 				logger.Error("payment retention", "event", "payment_retention", "operation", "prune", "outcome", "error", "error_kind", observability.ErrorKind(err))
 			}
 		})
-		startWorker(p.HeartbeatInterval, 30*time.Second, func(passCtx context.Context) {
-			failures := redemptionWorker.Process(passCtx)
-			redemptionWorker.CollectFees(ctx)
+		startWorker(p.HeartbeatInterval, 30*time.Second, func(ctx context.Context) {
+			failures := redemptionWorker.Process(ctx)
 			for _, err := range failures {
 				registry.metrics.Add("redemption_errors_total", 1, observability.Labels{"error_kind": observability.ErrorKind(err)})
 				logger.Error("redemption failed", "event", "redemption_pass", "operation", "redeem", "outcome", "error", "error_kind", observability.ErrorKind(err))

@@ -11,7 +11,6 @@ import (
 	"math/big"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -37,8 +36,6 @@ type PaymentEngine struct {
 	faceValue     *big.Int
 	winProb       *big.Int
 	sizing        *TicketSizing
-	redemptionFee atomic.Pointer[redemption.FeeEstimate]
-	gasWarningAt  atomic.Int64
 	secret        [32]byte
 	authSecret    [32]byte
 	sessions      map[string]*paymentSession

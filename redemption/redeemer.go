@@ -32,28 +32,6 @@ type ReceiptReader interface {
 	FinalizedReceipt(context.Context, common.Hash) (*types.Receipt, error)
 }
 
-type timedReceiptReader interface {
-	FinalizedReceiptWithTime(context.Context, common.Hash) (*types.Receipt, time.Time, error)
-}
-
-func finalizedReceipt(ctx context.Context, chain ReceiptReader, hash common.Hash) (*types.Receipt, time.Time, error) {
-	if timed, ok := chain.(timedReceiptReader); ok {
-		return timed.FinalizedReceiptWithTime(ctx, hash)
-	}
-	receipt, err := chain.FinalizedReceipt(ctx, hash)
-	return receipt, time.Time{}, err
-}
-
-func (s *RedeemerDB) confirmReceipt(ctx context.Context, sig []byte, hash common.Hash, receipt *types.Receipt, minedAt time.Time) error {
-	if err := s.finishTicket(ctx, sig, "confirmed", hash.Hex(), eth.ChainSnapshot{Number: receipt.BlockNumber, BlockHash: receipt.BlockHash}); err != nil {
-		return err
-	}
-	if err := s.recordFee(ctx, hash, receipt, minedAt); err != nil && s.logger != nil {
-		s.logger.Warn("redemption fee sample write failed", "event", "redemption_fee", "error", err)
-	}
-	return nil
-}
-
 // ReconcileSubmitted checks every retained identity, including old retry groups.
 // A finalized success wins over sibling failures; failed attempts alone cannot
 // release liability while another signed identity might still redeem the ticket.
@@ -77,7 +55,7 @@ func ReconcileSubmitted(ctx context.Context, store *RedeemerDB, chain ReceiptRea
 		}
 		visited++
 		store.receiptCursor.after.Store(item.rowid)
-		receipt, minedAt, err := finalizedReceipt(ctx, chain, item.Hash)
+		receipt, err := chain.FinalizedReceipt(ctx, item.Hash)
 		id := string(item.Signature)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("receipt %s: %w", item.Hash.Hex(), err))
@@ -85,7 +63,7 @@ func ReconcileSubmitted(ctx context.Context, store *RedeemerDB, chain ReceiptRea
 		}
 		if receipt != nil && receipt.Status == types.ReceiptStatusSuccessful {
 			successes[id] = true
-			err = store.confirmReceipt(ctx, item.Signature, item.Hash, receipt, minedAt)
+			err = store.finishTicket(ctx, item.Signature, "confirmed", item.Hash.Hex(), eth.ChainSnapshot{Number: receipt.BlockNumber, BlockHash: receipt.BlockHash})
 		} else if receipt != nil && receipt.Status == types.ReceiptStatusFailed {
 			reverts[id] = item.Hash
 			err = store.finishTicket(ctx, item.Signature, "reverted", item.Hash.Hex())

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/livepeer/node/pm"
@@ -64,22 +63,7 @@ func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, p
 	if deposit.Sign() <= 0 {
 		return pm.ChainSnapshot{}, nil, nil, pm.ErrPayerUnavailable
 	}
-	now := time.Now()
-	desiredFace := e.faceValue
-	var gasTarget *big.Int
-	if estimate := e.redemptionFee.Load(); estimate != nil && now.Before(estimate.ExpiresAt) {
-		gasTarget = new(big.Int).Mul(estimate.Wei, big.NewInt(200))
-		if gasTarget.Cmp(desiredFace) > 0 {
-			desiredFace = minBigInt(gasTarget, maxWinProb)
-		}
-	}
-	face, odds, err := e.sizing.ticketTerms(minBigInt(desiredFace, deposit), reserve, price, unit)
-	if err == nil && gasTarget != nil && face.Cmp(gasTarget) < 0 {
-		e.metrics.Add("payment_gas_target_unmet_total", 1, nil)
-		if last := e.gasWarningAt.Load(); e.store.logger != nil && now.Unix()-last >= 60 && e.gasWarningAt.CompareAndSwap(last, now.Unix()) {
-			e.store.logger.Warn("payment face value below redemption gas target", "event", "payment_challenge", "face_value", face, "target_face_value", gasTarget)
-		}
-	}
+	face, odds, err := e.sizing.ticketTerms(minBigInt(e.faceValue, deposit), reserve, price, unit)
 	return funds.Snapshot, face, odds, err
 }
 

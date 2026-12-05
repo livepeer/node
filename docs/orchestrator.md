@@ -141,19 +141,18 @@ Incomplete paid configuration fails startup. The orchestrator address must be ac
 on the configured chain. Runner prices use USD per hour for live work or USD per
 fixed request. Hourly discovery prices are normalized to USD and wei per second.
 
-Node sizes tickets when it issues or refreshes paid session parameters. Face
-value is limited by the payer's deposit divided by `PayerDepositMultiplier`
-(default 1) and by recipient-claimable reserve after locally known unsettled wins.
+Node sizes tickets when it issues or refreshes paid session parameters. It
+starts from `TicketFaceValue` and caps the payout by the payer's deposit divided
+by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve
+after locally known unsettled wins.
 Available reserve must cover every ticket winning in a fixed-price quote or a
 metered session's ten-second opening batch. Node checks funding again when it
 receives tickets. Later metered top-ups may have more tickets than the opening
 batch.
 
-Node aims to keep redemption gas costs at 0.5% of face value, using the 95th
-percentile of recent finalized redemption fees. Node continues to quote if
-funding limits prevent it from meeting that target. When the estimate is
-missing or stale, Node uses the funded baseline. Arbitrum fees include the L1
-posting charge.
+Set `TicketFaceValue` high enough to cover typical redemption costs on your
+chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on
+a fixed Arbitrum redemption cost estimate of 0.000012 ETH and a 0.5% gas target.
 
 Fixed-price quotes use the fewest tickets that cover the price, up to 100.
 Metered tickets target `MeteredTicketSeconds` seconds of quoted usage (default

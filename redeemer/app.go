@@ -243,7 +243,6 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 				logger.Error("redemption pass failed", "event", "redemption_pass", "error_kind", observability.ErrorKind(err))
 			}
 			done()
-			worker.CollectFees(ctx)
 			// Exhausting a processing batch is healthy progress. Probe the
 			// dependencies with their own budget rather than its expired context.
 			tick, done = context.WithTimeout(eth.WithRPCWork(ctx, "background"), 15*time.Second)

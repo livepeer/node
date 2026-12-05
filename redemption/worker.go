@@ -60,17 +60,6 @@ func NewWorker(s *RedeemerDB, c eth.PaymentChain, d Destination) (*Worker, error
 	return w, nil
 }
 
-// CollectFees has a separate budget so a full redemption pass cannot starve fee sampling.
-func (w *Worker) CollectFees(ctx context.Context) {
-	if _, local := w.destination.(*ChainDestination); local {
-		ctx, cancel := context.WithTimeout(eth.WithRPCWork(ctx, "background"), 5*time.Second)
-		defer cancel()
-		if err := w.store.collectUsedFees(ctx, w.chain); err != nil && w.store.logger != nil {
-			w.store.logger.Warn("redemption fee collection failed", "event", "redemption_fee", "error", err)
-		}
-	}
-}
-
 // Process performs a bounded, rotating pass. Inclusion recovery belongs to the
 // daemon lifetime; a slow payer cannot monopolize the next pass's starting point.
 func (w *Worker) Process(ctx context.Context) []error {

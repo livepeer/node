@@ -246,12 +246,6 @@ example `"X-List: a,b",Authorization: Bearer credential`.
 
 ## Redeemer HTTP
 
-`GET /fee-estimate` requires no ticket submission credential. It returns
-`fee_wei` (a decimal string) and `expires_at` (RFC 3339) for the 95th percentile
-of successful, finalized redemption fees. It returns `204` when fewer than 20
-samples are available in the last 24 hours. Do not use an estimate after its
-expiry.
-
 `POST /tickets` submits one winning ticket to a standalone redeemer. Send a JSON
 object with `chain_id` (a decimal string), `controller` (an Ethereum address),
 and `ticket`. The chain and Controller must match the redeemer's configuration.

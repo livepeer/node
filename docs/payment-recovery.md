@@ -71,13 +71,6 @@ data, including payment/accounting tables in the initial migrations. If downgrad
 is incompatible, retain the latest state for a compatible fix; restoring an old
 snapshot can lose events, winners, and transaction identities.
 
-To roll back `006_fee_samples.sql`, stop each orchestrator and standalone
-redeemer writer and back up its database. Use the newer binary's `migrate status`
-to confirm migration 006 is the latest applied migration, then run `migrate down`
-once with that binary and database path. This removes only fee sample history.
-Restore the previous image and its matching configuration, and check migration
-status with the previous binary before starting it.
-
 ## Signer accounting recovery
 
 Keep `Kafka.OutboxDB` on persistent local storage, one file per replica. It uses

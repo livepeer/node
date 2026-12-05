@@ -43,8 +43,9 @@ HealthGrants = []
 # WeiPerUSD = "1000000000000000"
 # ETHUSDFeed = "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612" # Arbitrum default.
 # PriceMaxAge = "2h"
-# Baseline payout for a winning ticket, in wei.
-# TicketFaceValue = "1000000000000000"
+# Budget 1.2e13 wei for an Arbitrum redemption. A 0.5% gas target gives this
+# baseline payout, in wei.
+# TicketFaceValue = "2400000000000000"
 # MaxTicketEV = "3000000000000"
 # MaxBatchEV = "20000000000000"
 # MeteredTicketSeconds = 3

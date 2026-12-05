@@ -5,36 +5,39 @@ import (
 	"math/big"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/livepeer/node/pm"
-	"github.com/livepeer/node/redemption"
 	"github.com/stretchr/testify/require"
 )
 
-func TestAdaptiveFaceValue(t *testing.T) {
+func TestQuoteFaceValueCaps(t *testing.T) {
 	store, err := OpenRedeemerDB(filepath.Join(t.TempDir(), "tickets.sqlite"))
 	require.NoError(t, err)
 	defer store.Close()
 	chain := &recipientTestChain{active: true, block: 50}
-	engine, err := NewAdaptivePaymentEngine(store, chain, common.HexToAddress("0x1234"), big.NewInt(1000), TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3})
+	policy := pm.DefaultPayerPolicy()
+	policy.DepositMultiplier = 2
+	engine, err := NewAdaptivePaymentEngine(store, chain, common.HexToAddress("0x1234"), big.NewInt(1000), TicketSizing{PayerPolicy: policy, MeteredTicketSeconds: 3})
 	require.NoError(t, err)
-	now := time.Now()
-	chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
-		funds.Deposit, funds.Reserve = big.NewInt(6000), big.NewInt(5000)
-		return funds, nil
+	for _, tt := range []struct {
+		name                   string
+		deposit, reserve, face int64
+	}{
+		{"baseline", 6000, 5000, 1000},
+		{"deposit multiplier", 1600, 5000, 800},
+		{"claimable reserve", 6000, 700, 700},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+				funds.Deposit, funds.Reserve = big.NewInt(tt.deposit), big.NewInt(tt.reserve)
+				return funds, nil
+			}
+			_, face, _, err := engine.quoteTicket(t.Context(), common.HexToAddress("0x5678"), 10, "fixed")
+			require.NoError(t, err)
+			require.Equal(t, big.NewInt(tt.face), face)
+		})
 	}
-	face := func() int64 {
-		_, face, _, err := engine.quoteTicket(t.Context(), common.HexToAddress("0x5678"), 10, "fixed")
-		require.NoError(t, err)
-		return face.Int64()
-	}
-	require.EqualValues(t, 1000, face())
-	engine.redemptionFee.Store(&redemption.FeeEstimate{Wei: big.NewInt(30), ExpiresAt: now.Add(time.Minute)})
-	require.EqualValues(t, 5000, face())
-	engine.redemptionFee.Store(&redemption.FeeEstimate{Wei: big.NewInt(30), ExpiresAt: now})
-	require.EqualValues(t, 1000, face())
 }
 
 func TestQuotedBatchFitsAvailableReserve(t *testing.T) {
