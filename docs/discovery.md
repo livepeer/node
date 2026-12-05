@@ -4,7 +4,7 @@ Discovery collects and caches runner inventories from orchestrators and other
 discovery sources. It owns no runners and needs no runner or payment credentials.
 
 Copy the [configuration example](../configs/discovery/config.example.toml), set
-`Nodes` to your source base URLs, and run:
+`Nodes` to your discovery base URLs, and run:
 
 ```sh
 livepeer discovery --config /etc/livepeer/discovery.toml
@@ -22,10 +22,19 @@ partial output. `--dump` is CLI-only and conflicts with `--print-config`.
 
 ## Sources and cache
 
-Each source is queried at `<base URL>/discovery`, retaining any deployment path.
-Duplicate URLs are skipped. Private sources require
-`Grants`, such as `127.0.0.1:8935` for a local orchestrator. Redirects and URLs in
-returned node metadata are not followed.
+Each entry in `Nodes` (`--nodes`) is normally a discovery base URL, queried at
+`<base URL>/discovery` while retaining any deployment path. A configured URL
+with a nonempty query, such as
+`https://catalog.example/deployment/discovery?orchestrator=0x1111111111111111111111111111111111111111`,
+is polled as a complete endpoint. The upstream service interprets the query.
+A bare `?` is invalid. The signer's `Orchestrators` (`--orchestrators`) follows
+the same rules. For literal commas in URLs, the flags accept CSV with quoting,
+environment lists split on commas, and TOML arrays preserve literal commas.
+
+Duplicate polling URLs are skipped. Standalone discovery's `--print-config`
+replaces source queries with `REDACTED`. Private sources require `Grants`, such
+as `127.0.0.1:8935` for a local orchestrator. Redirects and URLs in returned
+node metadata are not followed.
 
 Refreshes run at startup and every `RefreshInterval` (default `5m`), with at most
 five concurrent requests, a three-second timeout, and a 3 MiB limit per response.
