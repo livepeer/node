@@ -30,10 +30,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These vectors were produced by running recipient.rand, expiration AuxData,
-// and orchestrator.AuthToken extracted from the pinned go-livepeer revision.
-// Those routines were authored by Yondon Fu and Nico Vergauwen; see payment_recipient.go.
-func TestRecipientHMACMatchesGoLivepeer(t *testing.T) {
+// The inputs and auth tokens come from the pinned go-livepeer vectors. The
+// lottery values and commitments use Node's length-prefixed encoding.
+func TestRecipientCommitmentVectors(t *testing.T) {
 	data, err := os.ReadFile("testdata/recipient-hmac.json")
 	require.NoError(t, err)
 	var fixture struct {
