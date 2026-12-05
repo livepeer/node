@@ -95,15 +95,43 @@ func TestMergePreservesFreshestWholeRecord(t *testing.T) {
 		{Address: "https://a.example", Runners: []record{old}},
 		{Address: "https://b.example", Runners: []record{newest}},
 		{Address: "https://a.example", Orchestrator: recipient, Runners: []record{tie, {"https://other.example", "other", old.Observed, 2}}},
-		{Address: "https://a.example", Orchestrator: "0x2222222222222222222222222222222222222222"},
+		{Address: "https://a.example", Orchestrator: "0x2222222222222222222222222222222222222222", Runners: []record{{"https://third.example", "third", old.Observed, 3}}},
 	}
 	merged := Merge(entries)
 	require.Len(t, merged, 2)
 	require.Equal(t, "https://a.example", merged[0].Address)
 	require.Equal(t, recipient, merged[0].Orchestrator)
 	require.Empty(t, merged[1].Orchestrator)
+	require.Len(t, merged[0].Runners, 2)
 	require.Equal(t, "https://other.example", merged[0].Runners[0].URL)
 	require.Equal(t, []record{newest}, merged[1].Runners)
 	// A second forwarding step preserves the original text and ownership.
 	require.Equal(t, merged, Merge(merged))
+}
+
+func TestMergeRecipientFollowsNewestRunner(t *testing.T) {
+	const address = "https://orch.example"
+	const oldRecipient = "0x1111111111111111111111111111111111111111"
+	const newRecipient = "0x2222222222222222222222222222222222222222"
+	old := record{"https://r.example", "test", "2026-01-01T00:00:00Z", 1}
+	fresh := record{old.URL, old.App, "2026-01-01T01:00:00Z", 1}
+	other := record{"https://other.example", old.App, old.Observed, 1}
+	for _, test := range []struct {
+		name, recipient string
+		oldRunners      []record
+	}{
+		{"recipient changes", newRecipient, []record{old}},
+		{"new inventory omits recipient", "", []record{old, other}},
+		{"older runner also wins", newRecipient, []record{old, other}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			merged := Merge([]Entry[record]{
+				{Address: address, Orchestrator: oldRecipient, Runners: test.oldRunners},
+				{Address: address, Orchestrator: test.recipient, Runners: []record{fresh}},
+			})
+			require.Len(t, merged, 1)
+			require.Contains(t, merged[0].Runners, fresh)
+			require.Equal(t, test.recipient, merged[0].Orchestrator)
+		})
+	}
 }

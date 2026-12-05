@@ -65,7 +65,8 @@ func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 				continue
 			}
 		}
-		if address, err := url.Parse(entry.Address); err != nil || ValidateURL(address) != nil {
+		address, err := url.Parse(entry.Address)
+		if err != nil || ValidateURL(address) != nil {
 			continue
 		}
 		var recipient, orchestrator string
@@ -120,6 +121,7 @@ func Merge[R Runner](entries []Entry[R]) []Entry[R] {
 	}
 	result := make([]Entry[R], 0, len(entries))
 	groups := make(map[string]int)
+	latestObserved := make(map[int]time.Time)
 	for i, entry := range entries {
 		group, exists := groups[entry.Address]
 		if !exists {
@@ -127,13 +129,13 @@ func Merge[R Runner](entries []Entry[R]) []Entry[R] {
 			groups[entry.Address] = group
 			result = append(result, Entry[R]{Address: entry.Address, Runners: []R{}})
 		}
-		if result[group].Orchestrator == "" {
-			result[group].Orchestrator = entry.Orchestrator
-		}
 		for j, runner := range entry.Runners {
 			endpoint, _, _ := runner.DiscoveryIdentity()
 			win := winners[endpoint]
 			if win.entry == i && win.runner == j {
+				if len(result[group].Runners) == 0 || win.observed.After(latestObserved[group]) {
+					latestObserved[group], result[group].Orchestrator = win.observed, entry.Orchestrator
+				}
 				result[group].Runners = append(result[group].Runners, runner)
 			}
 		}

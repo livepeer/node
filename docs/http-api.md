@@ -91,6 +91,9 @@ Collectors and signers skip missing/invalid timestamps and those over 30 seconds
 in the future. Empty inventories succeed; sources advertising runners with no
 valid records fail. Duplicate runner URLs use the newest record and its owning
 address; ties keep the first in source, entry, then runner order.
+For each base URL, the entry with the newest retained runner observation
+determines `orchestrator`. If that entry omits the field, the merged entry omits
+it too. Equal timestamps keep source and entry order.
 
 ## Remote signer HTTP
 
