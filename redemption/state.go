@@ -346,24 +346,32 @@ func (s *RedeemerDB) delivery(ctx context.Context, t *pm.SignedTicket, phase str
 	return err
 }
 
-func (s *RedeemerDB) unsettledLiability(ctx context.Context, tx *sql.Tx, payer common.Address) (*big.Int, error) {
-	return unsettledLiability(ctx, tx, payer, common.Address{})
+// RecipientLiability reads pending wins against the same collateral watermark.
+func (s *RedeemerDB) RecipientLiability(ctx context.Context, payer, recipient common.Address, snapshot pm.ChainSnapshot) (*big.Int, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var number sql.NullInt64
+	var hash sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT number,hash FROM (SELECT 1) LEFT JOIN collateral_watermark ON id=1").Scan(&number, &hash); err != nil {
+		return nil, err
+	}
+	if !coversCollateralWatermark(snapshot, number, hash) {
+		return nil, eth.ErrObservationUnavailable
+	}
+	return unsettledLiability(ctx, tx, payer, recipient)
 }
 
-func (s *RedeemerDB) RecipientLiability(ctx context.Context, payer, recipient common.Address) (*big.Int, error) {
-	return unsettledLiability(ctx, s.db, payer, recipient)
-}
-
-func unsettledLiability(ctx context.Context, q interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, payer, recipient common.Address) (*big.Int, error) {
+func unsettledLiability(ctx context.Context, tx *sql.Tx, payer, recipient common.Address) (*big.Int, error) {
 	query := `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`
 	args := []any{payer.Hex()}
 	if recipient != (common.Address{}) {
 		query += " AND w.recipient=?"
 		args = append(args, recipient.Hex())
 	}
-	rows, err := q.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

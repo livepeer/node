@@ -222,7 +222,7 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 	if err := tx.StmtContext(ctx, s.admission).QueryRowContext(ctx, randHash.Hex()).Scan(&number, &hash, &exposed); err != nil {
 		return err
 	}
-	if number.Valid && (snapshot.Number == nil || snapshot.Number.Cmp(big.NewInt(number.Int64)) < 0 || (snapshot.Number.Cmp(big.NewInt(number.Int64)) == 0 && snapshot.BlockHash.Hex() != hash.String)) {
+	if !coversCollateralWatermark(snapshot, number, hash) {
 		return pm.ErrPayerUnavailable
 	}
 	// Once redemption can reveal randomness, this epoch must never accept
@@ -255,7 +255,7 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 			return err
 		}
 	}
-	pending, err := s.unsettledLiability(ctx, tx, payer)
+	pending, err := unsettledLiability(ctx, tx, payer, ethcommon.Address{})
 	if err != nil {
 		return err
 	}
@@ -266,6 +266,17 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 		return err
 	}
 	return tx.Commit()
+}
+
+func coversCollateralWatermark(snapshot pm.ChainSnapshot, number sql.NullInt64, hash sql.NullString) bool {
+	if !number.Valid {
+		return true
+	}
+	if snapshot.Number == nil {
+		return false
+	}
+	height := snapshot.Number.Cmp(big.NewInt(number.Int64))
+	return height > 0 || (height == 0 && snapshot.BlockHash.Hex() == hash.String)
 }
 
 func validStoredTicket(t *pm.SignedTicket) error {

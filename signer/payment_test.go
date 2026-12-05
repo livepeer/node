@@ -200,7 +200,9 @@ func TestAdaptiveQuotesWithSigner(t *testing.T) {
 	}
 	_, err = s.preparePayment(t.Context(), "live", "live", live, open.State, 0, now.Add(303*time.Second))
 	require.Error(t, err)
-	pending, err := store.RecipientLiability(t.Context(), key.Address(), liveRecipient)
+	snapshot, err := chain.Snapshot(t.Context())
+	require.NoError(t, err)
+	pending, err := store.RecipientLiability(t.Context(), key.Address(), liveRecipient, snapshot)
 	require.NoError(t, err)
 	chain.reserve = baseline/2 + pending.Int64()
 	_, err = engine.RefreshChallenge(t.Context(), "live", key.Address(), "https://orch.example")

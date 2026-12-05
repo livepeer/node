@@ -80,3 +80,53 @@ func TestMeteredOpeningFitsBatchLimit(t *testing.T) {
 	_, _, err = sizing.ticketTerms(limit, reserve, 2_000_000_000_001, "seconds")
 	require.ErrorIs(t, err, errQuoteUnpayable)
 }
+
+func TestQuoteAtExactBatchEVLimit(t *testing.T) {
+	sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+	for _, tc := range []struct {
+		name, unit       string
+		price, faceLimit int64
+		count            int
+	}{
+		{"fixed", "fixed", 20_000_000_000_000, 2_400_000_000_000_000, 8},
+		{"metered", "seconds", 2_000_000_000_000, 2_400_000_000_000_000, 8},
+		{"smaller face limit", "fixed", 20_000_000_000_000, 1_675_104_250_001, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limit := big.NewInt(tc.faceLimit)
+			reserve := new(big.Int).Mul(limit, big.NewInt(pm.MaxTicketBatchSize))
+			face, odds, err := sizing.ticketTerms(limit, reserve, tc.price, tc.unit)
+			require.NoError(t, err)
+			count, err := pm.RemoteBatchSize(pm.TicketParams{FaceValue: face, WinProb: odds}, sizing.MaxBatchEV, new(big.Rat))
+			require.NoError(t, err)
+			require.Equal(t, tc.count, count)
+			ev := new(big.Rat).SetFrac(new(big.Int).Mul(face, odds), maxWinProb)
+			require.LessOrEqual(t, ev.Cmp(sizing.MaxTicketEV), 0)
+			require.Zero(t, new(big.Rat).Mul(ev, big.NewRat(int64(count), 1)).Cmp(sizing.MaxBatchEV))
+		})
+	}
+	_, _, err := sizing.ticketTerms(big.NewInt(2_400_000_000_000_000), sizing.MaxBatchEV.Num(), 20_000_000_000_000, "fixed")
+	require.ErrorIs(t, err, errQuoteUnpayable)
+}
+
+func TestExactTicketAtTightFundingLimit(t *testing.T) {
+	const composite = 1_000_003 * 1_000_033
+	for _, tt := range []struct {
+		name                        string
+		price, limit, reserve, face int64
+	}{
+		{"large probability denominator", 65_536, 65_538, 65_538, 65_537},
+		{"composite price", composite, 3*composite + 1, 400 * composite, 3 * composite},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ceiling := big.NewRat(tt.price, 1)
+			policy := pm.PayerPolicy{MaxTicketEV: ceiling, MaxBatchEV: ceiling, DepositMultiplier: 1}
+			sizing := TicketSizing{PayerPolicy: policy, MeteredTicketSeconds: 3}
+			face, odds, err := sizing.ticketTerms(big.NewInt(tt.limit), big.NewInt(tt.reserve), tt.price, "fixed")
+			require.NoError(t, err)
+			require.Equal(t, big.NewInt(tt.face), face)
+			ev := new(big.Rat).SetFrac(new(big.Int).Mul(face, odds), maxWinProb)
+			require.Zero(t, ev.Cmp(ceiling))
+		})
+	}
+}

@@ -51,7 +51,7 @@ func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, p
 	if err := pm.ValidatePayerFunds(funds); err != nil {
 		return pm.ChainSnapshot{}, nil, nil, fmt.Errorf("%w: %v", pm.ErrPayerUnavailable, err)
 	}
-	pending, err := e.store.RecipientLiability(ctx, payer, e.recipient)
+	pending, err := e.store.RecipientLiability(ctx, payer, e.recipient, funds.Snapshot)
 	if err != nil {
 		return pm.ChainSnapshot{}, nil, nil, err
 	}
@@ -82,36 +82,69 @@ func (s TicketSizing) ticketTerms(faceLimit, reserve *big.Int, price int64, unit
 		meteredEV = new(big.Rat).Mul(fee, big.NewRat(s.MeteredTicketSeconds, 1))
 		fee.Mul(fee, big.NewRat(pm.InitialLivePaymentSeconds, 1))
 	}
-	if fee.Cmp(s.MaxBatchEV) > 0 {
+	// A batch's EV is strictly below its total face value.
+	if fee.Cmp(s.MaxBatchEV) > 0 || fee.Num().Cmp(reserve) >= 0 {
 		return nil, nil, errQuoteUnpayable
 	}
-	maxValidOdds := new(big.Int).Sub(maxWinProb, big.NewInt(1))
+	type exactQuote struct {
+		faceLimit *big.Int
+		ev        *big.Rat
+	}
+	var exactQuotes []exactQuote
 	for count := int64(1); count <= pm.MaxTicketBatchSize; count++ {
 		// Every ticket in the quoted batch may win.
 		face := minBigInt(faceLimit, new(big.Int).Quo(reserve, big.NewInt(count)))
 		if face.Sign() == 0 {
 			break
 		}
-		maxOdds := minBigInt(ticketProbability(s.MaxTicketEV, face, big.Floor), maxValidOdds)
-		if metered {
-			maxOdds = minBigInt(maxOdds, ticketProbability(meteredEV, face, big.Ceil))
-		}
 		tickets := big.NewRat(count, 1)
-		minOdds := ticketProbability(new(big.Rat).Quo(fee, tickets), face, big.Ceil)
-		if minOdds.Cmp(maxOdds) > 0 {
+		requiredEV := new(big.Rat).Quo(fee, tickets)
+		limitEV := new(big.Rat).Quo(s.MaxBatchEV, tickets)
+		if s.MaxTicketEV.Cmp(limitEV) < 0 {
+			limitEV = s.MaxTicketEV
+		}
+		limit := requiredEV.Cmp(limitEV)
+		if limit > 0 {
 			continue
 		}
-		batchOdds := ticketProbability(new(big.Rat).Quo(s.MaxBatchEV, tickets), face, big.Floor)
-		if minOdds.Cmp(batchOdds) <= 0 {
-			if metered {
-				// Aim for the cadence EV, with enough room for the signer to open
-				// the session without exceeding its batch limit.
-				return face, minBigInt(maxOdds, batchOdds), nil
+		if odds := selectTicketOdds(face, requiredEV, limitEV, meteredEV); odds != nil {
+			return face, odds, nil
+		}
+		if limit == 0 {
+			exactQuotes = append(exactQuotes, exactQuote{face, requiredEV})
+		}
+	}
+	// Prefer the funded baseline. At the ceiling, try a smaller face value
+	// that can encode the exact fee when every normal quote failed.
+	if len(exactQuotes) == 0 {
+		return nil, nil, errQuoteUnpayable
+	}
+	feeDivisors := divisorsFromPrimes(primeFactors(fee.Num()))
+	for _, quote := range exactQuotes {
+		face := exactTicketFace(quote.ev, quote.faceLimit, feeDivisors)
+		if face != nil {
+			if odds := selectTicketOdds(face, quote.ev, quote.ev, meteredEV); odds != nil {
+				return face, odds, nil
 			}
-			return face, minOdds, nil
 		}
 	}
 	return nil, nil, errQuoteUnpayable
+}
+
+func selectTicketOdds(face *big.Int, requiredEV, limitEV, meteredEV *big.Rat) *big.Int {
+	maxOdds := minBigInt(ticketProbability(limitEV, face, big.Floor), new(big.Int).Sub(maxWinProb, big.NewInt(1)))
+	if meteredEV != nil {
+		maxOdds = minBigInt(maxOdds, ticketProbability(meteredEV, face, big.Ceil))
+	}
+	minOdds := ticketProbability(requiredEV, face, big.Ceil)
+	if minOdds.Cmp(maxOdds) > 0 {
+		return nil
+	}
+	if meteredEV != nil {
+		// Aim for the cadence EV while fitting the full opening batch.
+		return maxOdds
+	}
+	return minOdds
 }
 
 func ticketProbability(ev *big.Rat, face *big.Int, rounding big.RoundingMode) *big.Int {
