@@ -13,20 +13,25 @@ rounds; it waits until someone has.
 
 ## Set up
 
-1. Create the wallet with a password file; see
-   [keystore setup](configuration.md#prepare-a-keystore).
+The reward caller machine only ever holds the dedicated wallet. The
+orchestrator key is used once, in step 2, wherever it already lives; never
+copy it to the reward caller machine.
 
-2. Authorize it from each orchestrator account, once. Use `--account` to select
-   the orchestrator among your keystore accounts
-   (see [Chain commands](chain.md)):
+1. On the reward caller machine, create the dedicated wallet with a password
+   file; see [keystore setup](configuration.md#prepare-a-keystore).
+
+2. Where the orchestrator key lives, authorize the wallet once per
+   orchestrator. `--account` selects the orchestrator if that keystore holds
+   several accounts (see [Chain commands](chain.md)):
 
    ```sh
    livepeer chain --account 0xORCHESTRATOR orchestrator reward-caller set 0xREWARD_CALLER_WALLET --submit
    ```
 
-3. List the orchestrators in
-   [the example configuration](../configs/reward-caller/config.example.toml),
-   set the wallet's keystore and RPC connection, then run:
+3. Copy [the example configuration](../configs/reward-caller/config.example.toml)
+   and set `Orchestrators` to the orchestrator addresses from step 2 (addresses
+   only, no keys), `KeystoreFile` and `KeystorePasswordFile` to the wallet from
+   step 1, and `RPCURLFile` to a file holding your Arbitrum RPC URL. Then run:
 
    ```sh
    livepeer reward-caller --config /etc/livepeer/reward-caller.toml
