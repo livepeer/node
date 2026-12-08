@@ -1,13 +1,14 @@
 [[Runners]]
 ID = "local-runner"
 RunnerURL = "http://127.0.0.1:9000"
-# OpenAPIURL = "https://docs.example.com/example/openapi.json"
 App = "example"
 Mode = "persistent"
 Status = "ready"
 Capacity = 2
 HealthURL = "http://127.0.0.1:9000/healthz"
 HealthCode = 200
+
+# OpenAPIURL = "https://docs.example.com/example/openapi.json"
 
 # [Runners.GPU]
 # ID = "0"
