@@ -204,6 +204,11 @@ func TestServeRewardLifecycle(t *testing.T) {
 	require.Len(t, f.Transactions(), 2)
 	set(func() { f.RewardCaller = f.Wallet })
 	require.Eventually(t, sent(3), 5*time.Second, 20*time.Millisecond, "logs: %s", logs.String())
+
+	// Stake gained after startup only warns: the reward is still sent.
+	set(func() { f.Bonded, f.Round = 1, 4 })
+	require.Eventually(t, sent(4), 5*time.Second, 20*time.Millisecond, "logs: %s", logs.String())
+	require.Contains(t, logs.String(), "error_kind=wallet_has_stake")
 }
 
 func TestServeStartsWhenAnotherLookupFails(t *testing.T) {
@@ -245,10 +250,6 @@ func TestBroadcastPolicy(t *testing.T) {
 	require.ErrorContains(t, policy(t.Context(), sign(common.HexToAddress("0x9999"), reward, id)), "only broadcasts")
 	require.ErrorContains(t, policy(t.Context(), sign(bonding, []byte{0x22, 0x8c, 0xb7, 0x33}, id)), "only broadcasts")
 	require.ErrorContains(t, policy(t.Context(), sign(bonding, reward, big.NewInt(2))), "chain mismatch")
-	f.Mu.Lock()
-	f.Registered = true
-	f.Mu.Unlock()
-	require.ErrorIs(t, policy(t.Context(), sign(bonding, reward, id)), eth.ErrDedicatedWalletIsOrchestrator)
 }
 
 type safeBuffer struct {

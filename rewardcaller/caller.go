@@ -181,8 +181,8 @@ func (p *protocol) confirm(ctx context.Context, orchestrator common.Address, tx 
 var rewardForTranscoder = crypto.Keccak256([]byte("rewardForTranscoderWithHint(address,address,address)"))[:4]
 
 // broadcastPolicy runs before every broadcast, including fee replacements: the
-// sender must still be a dedicated wallet and the call must be a delegated
-// reward to BondingManager. The service never sends plain reward().
+// call must be a delegated reward to BondingManager. The service never sends
+// plain reward(). The dedicated wallet policy is enforced at startup only.
 func broadcastPolicy(c *eth.Contracts, chainID *big.Int) func(context.Context, *types.Transaction) error {
 	return func(ctx context.Context, tx *types.Transaction) error {
 		if tx.ChainId().Cmp(chainID) != 0 {
@@ -195,10 +195,6 @@ func broadcastPolicy(c *eth.Contracts, chainID *big.Int) func(context.Context, *
 		if tx.To() == nil || *tx.To() != bonding || !bytes.HasPrefix(tx.Data(), rewardForTranscoder) {
 			return errors.New("reward caller only broadcasts BondingManager.rewardForTranscoder")
 		}
-		sender, err := types.Sender(types.LatestSignerForChainID(chainID), tx)
-		if err != nil {
-			return errors.New("invalid reward transaction sender")
-		}
-		return c.CheckDedicatedWallet(ctx, sender)
+		return nil
 	}
 }

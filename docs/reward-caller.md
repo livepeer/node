@@ -6,8 +6,9 @@ delegated reward calls: each orchestrator authorizes the wallet once, and the
 service only ever calls `rewardForTranscoder`, never `reward`.
 
 The wallet must not be a registered or active orchestrator and must hold no
-bonded stake. The service refuses to start otherwise, checks again every pass,
-and checks the signer of every transaction before broadcasting it. Fund the
+bonded stake. The service refuses to start otherwise. If the wallet gains stake
+or becomes an orchestrator while the service runs, it warns every pass and keeps
+calling reward, but will not start again until that is fixed. Fund the
 wallet with a small amount of ETH for gas. The service does not initialize
 rounds; it waits until someone has.
 
@@ -43,8 +44,8 @@ then checks all of them, and one that has not authorized it is skipped.
 ## Probes and metrics
 
 `MetricsListen` serves `/healthz`, `/readyz`, and `/metrics`. Readiness
-requires a dedicated wallet with a positive gas balance, at least one
-orchestrator that authorizes it, and a recent pass.
+requires a positive gas balance, at least one orchestrator that authorizes the
+wallet, and a recent pass.
 
 | Metric | Meaning |
 | --- | --- |
@@ -52,6 +53,7 @@ orchestrator that authorizes it, and a recent pass.
 | `reward_caller_last_reward_round{orchestrator}` | Last round rewarded onchain, as read at the start of the pass. |
 | `reward_caller_authorized{orchestrator}` | `1` while the orchestrator authorizes this wallet. |
 | `reward_caller_gas_balance_eth` | Wallet balance. |
+| `reward_caller_wallet_dedicated` | `1` while the wallet is not an orchestrator and holds no bonded stake. Alert on `0`: the next start will be refused. |
 | `reward_caller_last_pass_timestamp_seconds` | Completion time of the last pass. |
 
 ## Troubleshooting
@@ -59,6 +61,10 @@ orchestrator that authorizes it, and a recent pass.
 - **Missing authorization**: the `unauthorized` outcome, a `0` authorized
   gauge, or a startup error. Run the `reward-caller set` command from step 2
   with the orchestrator account.
+- **Wallet no longer dedicated**: a `0` dedicated gauge and a `wallet_check`
+  warning with `wallet_has_stake` or `wallet_is_orchestrator`. Rewards continue,
+  but the next start is refused. Unbond all stake from the wallet, or switch to
+  a dedicated wallet.
 - **Low gas**: `/readyz` fails or the balance gauge is near zero. Send ETH to
   the wallet.
 - **Stuck transaction**: the `pending` outcome repeats. The service sends one

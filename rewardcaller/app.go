@@ -238,29 +238,37 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			check, done := context.WithTimeout(work, 30*time.Second)
 			walletErr := contracts.CheckDedicatedWallet(check, wallet)
 			done()
+			// After startup the wallet policy only warns. Skipping rewards would not
+			// protect a key that is already unlocked here, and would cost every
+			// orchestrator its round.
+			switch {
+			case walletErr == nil:
+				metrics.Gauge("reward_caller_wallet_dedicated", nil).Set(1)
+			case errors.Is(walletErr, eth.ErrDedicatedWalletIsOrchestrator), errors.Is(walletErr, eth.ErrDedicatedWalletHasStake):
+				reason := "wallet_has_stake"
+				if errors.Is(walletErr, eth.ErrDedicatedWalletIsOrchestrator) {
+					reason = "wallet_is_orchestrator"
+				}
+				metrics.Gauge("reward_caller_wallet_dedicated", nil).Set(0)
+				logger.Warn("reward caller wallet is no longer dedicated; still calling reward, but the next start will refuse it", "event", "wallet_check", "error_kind", reason, "fix", "unbond all stake from "+wallet.Hex()+" or switch to a dedicated wallet")
+			default:
+				logger.Warn("reward caller wallet check failed", "event", "wallet_check", "error_kind", observability.ErrorKind(walletErr))
+			}
 			ready := false
-			if walletErr != nil {
-				reason := observability.ErrorKind(walletErr)
-				if errors.Is(walletErr, eth.ErrDedicatedWalletIsOrchestrator) || errors.Is(walletErr, eth.ErrDedicatedWalletHasStake) {
-					reason = "wallet_not_dedicated"
+			// Orchestrators are checked in order so the wallet's transactions stay sequential.
+			for _, orchestrator := range orchestrators {
+				r := rewardOne(work, caller, wallet, orchestrator)
+				labels := observability.Labels{"orchestrator": r.Orchestrator.Hex()}
+				metrics.Add("reward_caller_checks_total", 1, labels.With("outcome", r.Outcome))
+				if r.Round != nil {
+					metrics.Gauge("reward_caller_authorized", labels).Set(observability.Bool(r.Outcome != outcomeUnauthorized))
+					ready = ready || r.Outcome != outcomeUnauthorized
 				}
-				logger.Error("reward caller wallet check failed; skipping pass", "event", "wallet_check", "error_kind", reason)
-			} else {
-				// Orchestrators are checked in order so the wallet's transactions stay sequential.
-				for _, orchestrator := range orchestrators {
-					r := rewardOne(work, caller, wallet, orchestrator)
-					labels := observability.Labels{"orchestrator": r.Orchestrator.Hex()}
-					metrics.Add("reward_caller_checks_total", 1, labels.With("outcome", r.Outcome))
-					if r.Round != nil {
-						metrics.Gauge("reward_caller_authorized", labels).Set(observability.Bool(r.Outcome != outcomeUnauthorized))
-						ready = ready || r.Outcome != outcomeUnauthorized
-					}
-					if r.LastRewardRound != nil {
-						metrics.Gauge("reward_caller_last_reward_round", labels).Set(float64(r.LastRewardRound.Uint64()))
-					}
-					logResult(logger, r, previous[r.Orchestrator], wallet)
-					previous[r.Orchestrator] = r.Outcome
+				if r.LastRewardRound != nil {
+					metrics.Gauge("reward_caller_last_reward_round", labels).Set(float64(r.LastRewardRound.Uint64()))
 				}
+				logResult(logger, r, previous[r.Orchestrator], wallet)
+				previous[r.Orchestrator] = r.Outcome
 			}
 			check, done = context.WithTimeout(work, 15*time.Second)
 			balance, balanceErr := rpc.BalanceAt(check, wallet, nil)
