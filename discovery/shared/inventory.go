@@ -24,7 +24,7 @@ type Entry[R Runner] struct {
 	Runners []R    `json:"runners"`
 }
 
-// ValidateURL checks the query-free base URLs carried in inventories.
+// ValidateURL checks the orchestrator address in a discovery response.
 func ValidateURL(u *url.URL) error {
 	if ValidateEndpointURL(u) != nil || u.RawQuery != "" {
 		return errors.New("discovery URL must be absolute HTTP(S) without credentials, query or fragment")
@@ -32,7 +32,7 @@ func ValidateURL(u *url.URL) error {
 	return nil
 }
 
-// ValidateEndpointURL checks polling URLs, which may carry a fixed query.
+// ValidateEndpointURL checks the URL used to fetch a discovery response.
 func ValidateEndpointURL(u *url.URL) error {
 	if destination.ValidateURL(u) != nil || u.User != nil || u.Fragment != "" || u.ForceQuery && u.RawQuery == "" {
 		return errors.New("discovery URL must be absolute HTTP(S) without credentials, an empty query, or a fragment")
@@ -43,8 +43,7 @@ func ValidateEndpointURL(u *url.URL) error {
 	return nil
 }
 
-// StaticEndpoint adds /discovery to a configured base URL and preserves complete
-// endpoints identified by a nonempty query.
+// StaticEndpoint adds /discovery to a base URL if needed.
 func StaticEndpoint(u *url.URL) (*url.URL, error) {
 	if err := ValidateEndpointURL(u); err != nil {
 		return nil, err

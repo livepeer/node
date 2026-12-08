@@ -66,8 +66,8 @@ DiscoveryGrants = ["127.0.0.1:8935"]
 ```
 
 The signer appends `/discovery` to static base URLs and uses webhook URLs as
-provided. See the [discovery source URL rules](discovery.md#sources-and-cache)
-for fixed-query endpoints and URLs containing commas.
+provided. For URLs with query parameters, see the
+[discovery source URL rules](discovery.md#sources-and-cache).
 
 It polls at startup and every `DiscoveryRefreshInterval` (positive, default `5m`).
 Inventory fetches have a five-second timeout and a 3 MiB limit. Failed polls retain
@@ -101,9 +101,9 @@ Use the [credential-file rules](configuration.md#credential-files) for URL and
 header secrets; private destinations need `DiscoveryGrants`.
 
 GET at the webhook URL returns `[{"address":"https://orch.example.com/discovery"}]`.
-Addresses are complete HTTP(S) discovery endpoints, with or without a fixed
-query. Credentials, fragments, and a bare `?` are invalid. Invalid addresses and
-extra fields are ignored.
+Addresses are complete HTTP(S) discovery URLs and can include query parameters.
+Credentials and fragments are invalid. Invalid addresses and extra fields are
+ignored.
 
 Fetches run at startup and every positive `OrchestratorWebhookRefreshInterval`
 (default `5m`), with a three-second timeout, 1 MiB limit, and no redirects.
