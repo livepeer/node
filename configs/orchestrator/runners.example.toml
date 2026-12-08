@@ -1,6 +1,7 @@
 [[Runners]]
 ID = "local-runner"
 RunnerURL = "http://127.0.0.1:9000"
+# OpenAPIURL = "https://docs.example.com/example/openapi.json"
 App = "example"
 Mode = "persistent"
 Status = "ready"
