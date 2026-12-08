@@ -252,9 +252,8 @@ func (r discoveredRunner) DiscoveryIdentity() (string, string, string) {
 }
 
 type discoveredOrchestrator struct {
-	Address  string             `json:"address"`
-	Runners  []discoveredRunner `json:"runners"`
-	LastSeen time.Time          `json:"last_seen"`
+	discovery.Entry[discoveredRunner]
+	LastSeen time.Time `json:"last_seen"`
 }
 
 func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
@@ -269,8 +268,20 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		signerError(w, http.StatusServiceUnavailable, "orchestrator discovery unavailable")
 		return
 	}
-	appFilter := r.URL.Query()["app"]
-	gpuFilter := r.URL.Query()["gpu"]
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
+	appFilter := query["app"]
+	gpuFilter := query["gpu"]
+	orchestratorFilter, filterByOrchestrator := query["orchestrator"]
+	if queryErr != nil && !filterByOrchestrator {
+		// ParseQuery drops malformed values, so recover whether the filter was supplied.
+		for part := range strings.SplitSeq(r.URL.RawQuery, "&") {
+			key, _, _ := strings.Cut(part, "=")
+			if key, err := url.QueryUnescape(key); err == nil && key == "orchestrator" {
+				filterByOrchestrator = true
+				break
+			}
+		}
+	}
 	inventories := []discovery.Entry[discoveredRunner]{}
 	observations := map[string]time.Time{}
 	for _, snapshot := range snapshots {
@@ -283,6 +294,11 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]discoveredOrchestrator, 0)
 	for _, entry := range discovery.Merge(inventories) {
+		if filterByOrchestrator && !slices.ContainsFunc(orchestratorFilter, func(address string) bool {
+			return entry.Orchestrator != "" && strings.EqualFold(entry.Orchestrator, address)
+		}) {
+			continue
+		}
 		filtered := make([]discoveredRunner, 0, len(entry.Runners))
 		for _, runner := range entry.Runners {
 			if len(appFilter) > 0 && !slices.Contains(appFilter, runner.App) {
@@ -298,7 +314,8 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 			filtered = append(filtered, runner)
 		}
 		if len(filtered) > 0 {
-			result = append(result, discoveredOrchestrator{Address: entry.Address, Runners: filtered, LastSeen: observations[entry.Address]})
+			entry.Runners = filtered
+			result = append(result, discoveredOrchestrator{Entry: entry, LastSeen: observations[entry.Address]})
 		}
 	}
 
