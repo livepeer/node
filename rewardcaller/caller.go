@@ -153,10 +153,10 @@ func (p *protocol) Reward(ctx context.Context, orchestrator common.Address) (com
 var errNotNeeded = errors.New("reward no longer needed or authorized")
 
 // confirm waits on tx and keeps every fee replacement on its nonce. Before each
-// replacement it rereads the orchestrator, because BondingManager rejects a call
-// mined in a state where BondingManager reverts the reward. The replacement
-// allowance covers the transaction's whole life, so a resumed wait gets only what
-// is left; once it is spent the transaction waits for the node or the fee cap.
+// fee bump it rereads the orchestrator and stops if the reward would revert
+// (authorization revoked, orchestrator inactive, round uninitialized or already
+// rewarded). The replacement allowance covers the transaction's whole life, so a
+// resumed wait gets only what is left.
 func (p *protocol) confirm(ctx context.Context, orchestrator common.Address, tx eth.SignedTransaction) (common.Hash, error) {
 	wait := p.wait
 	wait.MaxReplacements -= p.replaced

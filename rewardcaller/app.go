@@ -181,7 +181,11 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			logger.Warn("authorization lookup failed", "event", "authorization_lookup", "orchestrator", orchestrator, "error_kind", observability.ErrorKind(err))
 			continue
 		}
-		if authorized = reward[0].(common.Address) == wallet; authorized {
+		caller, ok := reward[0].(common.Address)
+		if !ok {
+			return errors.New("invalid reward caller result")
+		}
+		if authorized = caller == wallet; authorized {
 			break
 		}
 	}
