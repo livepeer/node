@@ -328,9 +328,11 @@ func TestRewardKeepsUnresolvedTransactionOnOneNonce(t *testing.T) {
 			require.ErrorIs(t, err, errPending)
 			require.Len(t, nonces(), 1)
 
-			// The same service resumes waiting on it, with replacements on the same nonce.
+			// The replacement allowance is for the transaction's whole life, not per poll.
+			spent := len(f.Transactions())
 			_, err = caller.Reward(t.Context(), orchestrator)
-			require.Equal(t, "confirm", failureStage(err))
+			require.ErrorIs(t, err, errPending)
+			require.Len(t, f.Transactions(), spent)
 			require.Len(t, nonces(), 1)
 
 			// Once it lands, nothing more is sent; the next status read decides.
@@ -343,13 +345,24 @@ func TestRewardKeepsUnresolvedTransactionOnOneNonce(t *testing.T) {
 	}
 }
 
-func TestRewardStopsReplacingAfterRevocation(t *testing.T) {
-	f := test.NewRedemptionRPC(t)
-	caller := newProtocol(t, serviceParams(t, f), 1)
-	f.Mu.Lock()
-	f.OnSend = func(*types.Transaction) { f.RewardCaller = common.HexToAddress("0x0200") } // Revoked while pending.
-	f.Mu.Unlock()
-	_, err := caller.Reward(t.Context(), orchestrator)
-	require.ErrorIs(t, err, errNotNeeded)
-	require.Len(t, f.Transactions(), 1, "a revoked reward is not replaced")
+func TestRewardStopsReplacingWhenNotPayable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*test.RedemptionRPC)
+	}{
+		{"revoked", func(f *test.RedemptionRPC) { f.RewardCaller = common.HexToAddress("0x0200") }},
+		{"round uninitialized", func(f *test.RedemptionRPC) { f.RoundUninitialized = true }},
+		{"orchestrator inactive", func(f *test.RedemptionRPC) { f.Inactive = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := test.NewRedemptionRPC(t)
+			caller := newProtocol(t, serviceParams(t, f), 1)
+			f.Mu.Lock()
+			f.OnSend = func(*types.Transaction) { tc.change(f) } // Happens while the transaction is pending.
+			f.Mu.Unlock()
+			_, err := caller.Reward(t.Context(), orchestrator)
+			require.ErrorIs(t, err, errNotNeeded)
+			require.Len(t, f.Transactions(), 1, "a reward that would revert is not replaced")
+		})
+	}
 }

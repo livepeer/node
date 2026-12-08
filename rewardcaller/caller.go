@@ -101,6 +101,7 @@ type protocol struct {
 	wait        eth.WaitOptions
 	outstanding *eth.SignedTransaction // Latest attempt not known to be resolved.
 	target      common.Address         // Orchestrator the outstanding transaction rewards.
+	replaced    uint64                 // Fee replacements already spent on it, across polls.
 }
 
 // Reward plans rewardForTranscoder, which simulates the call first: an
@@ -124,6 +125,8 @@ func (p *protocol) Reward(ctx context.Context, orchestrator common.Address) (com
 			return tx.Hash, errPending
 		case pending == latest: // The node never kept it, so submit fresh on this nonce.
 			p.outstanding = nil
+		case p.target == orchestrator && p.replaced >= p.wait.MaxReplacements:
+			return tx.Hash, errPending // Allowance spent: wait for the node, no further fee bumps.
 		case p.target == orchestrator:
 			return p.confirm(ctx, orchestrator, *tx)
 		}
@@ -140,7 +143,7 @@ func (p *protocol) Reward(ctx context.Context, orchestrator common.Address) (com
 	if err != nil {
 		return common.Hash{}, stageError{"sign", err}
 	}
-	p.outstanding, p.target = &signed, orchestrator
+	p.outstanding, p.target, p.replaced = &signed, orchestrator, 0
 	if err = p.Broadcast(ctx, signed); err != nil {
 		return signed.Hash, stageError{"broadcast", err}
 	}
@@ -151,17 +154,21 @@ var errNotNeeded = errors.New("reward no longer needed or authorized")
 
 // confirm waits on tx and keeps every fee replacement on its nonce. Before each
 // replacement it rereads the orchestrator, because BondingManager rejects a call
-// mined after the authorization was revoked or the round was rewarded.
+// mined in a state where BondingManager reverts the reward. The replacement
+// allowance covers the transaction's whole life, so a resumed wait gets only what
+// is left; once it is spent the transaction waits for the node or the fee cap.
 func (p *protocol) confirm(ctx context.Context, orchestrator common.Address, tx eth.SignedTransaction) (common.Hash, error) {
-	confirmation, err := p.WaitConfirmation(ctx, tx, p.key, p.wait, func(next eth.SignedTransaction, _ eth.TransactionPlan) error {
+	wait := p.wait
+	wait.MaxReplacements -= p.replaced
+	confirmation, err := p.WaitConfirmation(ctx, tx, p.key, wait, func(next eth.SignedTransaction, _ eth.TransactionPlan) error {
 		status, err := p.RewardStatus(ctx, orchestrator)
 		if err != nil {
 			return err
 		}
-		if status.RewardCaller != p.key.Address() || status.Rewarded() {
+		if status.RewardCaller != p.key.Address() || !status.Active || !status.Initialized || status.Rewarded() {
 			return errNotNeeded
 		}
-		p.outstanding = &next
+		p.outstanding, p.replaced = &next, p.replaced+1
 		return nil
 	})
 	if err != nil {
