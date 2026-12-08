@@ -46,6 +46,9 @@ func TestDiscoverySchema(t *testing.T) {
 	}{
 		{"empty", `[]`, true},
 		{"empty runners", envelope(""), true},
+		{"Ethereum address", `[{"address":"https://orch.example","orchestrator":"0x111111111111111111111111111111111111AbCd","runners":[]}]`, true},
+		{"short Ethereum address", `[{"address":"https://orch.example","orchestrator":"0x1111","runners":[]}]`, false},
+		{"non-string Ethereum address", `[{"address":"https://orch.example","orchestrator":1234,"runners":[]}]`, false},
 		{"metadata", metadata, true},
 		{"metadata with empty runners", `[{"nodes":[],"runners":[]}]`, true},
 		{"minimal runner", envelope(runner), true},
@@ -114,6 +117,17 @@ func TestDiscoverySchema(t *testing.T) {
 			}
 		})
 	}
+	t.Run("empty address fragment", func(t *testing.T) {
+		want := strings.Replace(envelope(runner), `/deployment"`, `/deployment%23"`, 1)
+		input := []byte(strings.Replace(want, `/deployment%23"`, `/deployment%23#"`, 1))
+		require.Error(t, validateDiscoveryJSON(t, schema, input))
+		entries, err := shared.Decode[discoveryRunner](input, time.Now())
+		require.NoError(t, err)
+		body, err := json.Marshal(entries)
+		require.NoError(t, err)
+		require.JSONEq(t, want, string(body))
+		require.NoError(t, validateDiscoveryJSON(t, schema, body))
+	})
 }
 
 func TestDiscoveryRunnerValidation(t *testing.T) {

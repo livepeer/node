@@ -66,15 +66,15 @@ DiscoveryGrants = ["127.0.0.1:8935"]
 
 The signer appends `/discovery` to static base URLs and uses webhook URLs unchanged.
 It polls at startup and every `DiscoveryRefreshInterval` (positive, default `5m`).
-Fetches have a five-second timeout and 1 MiB response limit. Failed polls retain
+Inventory fetches have a five-second timeout and a 3 MiB limit. Failed polls retain
 the last inventory until `DiscoveryMaxFailedRefreshes` consecutive failures
 (default `6`, nonnegative) remove it; `0` evicts on the first failure. Recovered
 sources reappear on subsequent polls.
 
-Query by application and GPU; omit either filter to broaden the results:
+Query by application, GPU, and orchestrator Ethereum address. Each filter is optional.
 
 ```sh
-curl -fsS 'http://127.0.0.1:8937/discover-orchestrators?app=example&gpu=H100'
+curl -fsS 'http://127.0.0.1:8937/discover-orchestrators?app=example&gpu=H100&orchestrator=0x1111111111111111111111111111111111111111'
 ```
 
 Results describe matching runners, prices, capacity, and application URLs.

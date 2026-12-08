@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/livepeer/node/destination"
+	"github.com/livepeer/node/eth"
 )
 
-const MaxBody = 1 << 20
+const MaxBody = 3 << 20
 const ClockSkew = 30 * time.Second
 
 // Runner exposes the fields used to validate and compare an inventory record.
@@ -19,8 +21,9 @@ type Runner interface {
 }
 
 type Entry[R Runner] struct {
-	Address string `json:"address"`
-	Runners []R    `json:"runners"`
+	Address      string `json:"address"`
+	Orchestrator string `json:"orchestrator,omitempty"`
+	Runners      []R    `json:"runners"`
 }
 
 // ValidateURL checks discovery base URLs, retaining deployment paths.
@@ -34,7 +37,7 @@ func ValidateURL(u *url.URL) error {
 func Read(body io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, MaxBody+1))
 	if err != nil || len(data) > MaxBody {
-		return nil, errors.New("discovery response unreadable or exceeds 1 MiB")
+		return nil, errors.New("discovery response unreadable or exceeds 3 MiB")
 	}
 	return data, nil
 }
@@ -43,9 +46,10 @@ func Read(body io.Reader) ([]byte, error) {
 // Empty inventories succeed; advertised runners with no valid candidates fail.
 func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 	var wire []struct {
-		Address string            `json:"address"`
-		Runners []json.RawMessage `json:"runners"`
-		Nodes   json.RawMessage   `json:"nodes"`
+		Address      string            `json:"address"`
+		Orchestrator json.RawMessage   `json:"orchestrator"`
+		Runners      []json.RawMessage `json:"runners"`
+		Nodes        json.RawMessage   `json:"nodes"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil || wire == nil {
 		return nil, errors.New("discovery response must be an array of entries")
@@ -66,7 +70,11 @@ func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 		if err != nil || ValidateURL(address) != nil {
 			continue
 		}
-		out := Entry[R]{Address: entry.Address, Runners: make([]R, 0, len(entry.Runners))}
+		var recipient, orchestrator string
+		if entry.Orchestrator != nil && json.Unmarshal(entry.Orchestrator, &recipient) == nil && eth.ValidAddress(recipient) {
+			orchestrator = recipient
+		}
+		out := Entry[R]{Address: strings.TrimSuffix(entry.Address, "#"), Orchestrator: orchestrator, Runners: make([]R, 0, len(entry.Runners))}
 		for _, raw := range entry.Runners {
 			var runner R
 			if json.Unmarshal(raw, &runner) != nil {
@@ -114,6 +122,7 @@ func Merge[R Runner](entries []Entry[R]) []Entry[R] {
 	}
 	result := make([]Entry[R], 0, len(entries))
 	groups := make(map[string]int)
+	latestObserved := make(map[int]time.Time)
 	for i, entry := range entries {
 		group, exists := groups[entry.Address]
 		if !exists {
@@ -125,6 +134,9 @@ func Merge[R Runner](entries []Entry[R]) []Entry[R] {
 			endpoint, _, _ := runner.DiscoveryIdentity()
 			win := winners[endpoint]
 			if win.entry == i && win.runner == j {
+				if len(result[group].Runners) == 0 || win.observed.After(latestObserved[group]) {
+					latestObserved[group], result[group].Orchestrator = win.observed, entry.Orchestrator
+				}
 				result[group].Runners = append(result[group].Runners, runner)
 			}
 		}

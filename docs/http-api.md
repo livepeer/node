@@ -56,21 +56,22 @@ Dynamic runners are marked as ready in the heartbeat after registration.
 
 The response body follows the [discovery JSON Schema](discovery.schema.json).
 
-`GET /discovery` returns available local runners at an orchestrator, or cached
-runners grouped by owning orchestrator at standalone discovery. In this
-live-runner format, `address` is the orchestrator's HTTP(S) base URL, such as
-`https://orch.example.com:8935`; it is distinct from the orchestrator's Ethereum
-wallet address. Standalone discovery prepends an optional `nodes` metadata entry
-with no `address`:
+`GET /discovery` lists local runners on an orchestrator. Standalone discovery
+lists cached runners grouped by orchestrator. Each group includes the
+orchestrator's public HTTP(S) base URL in `address` and its Ethereum address in
+`orchestrator`. Standalone discovery may prepend an entry containing only
+`nodes` metadata.
 
 ```json
 [
   {"nodes": [
     {"url": "https://orch.example.com:8935", "queried_at": "2026-10-22T18:05:00Z"}
   ]},
-  {"address": "https://orch.example.com:8935", "runners": [
-    {"url": "https://orch.example.com:8935/apps/a1/app", "app": "example", "observed_at": "2026-10-22T18:05:00Z"}
-  ]}
+  {"address": "https://orch.example.com:8935",
+   "orchestrator": "0x1111111111111111111111111111111111111111",
+   "runners": [
+     {"url": "https://orch.example.com:8935/apps/a1/app", "app": "example", "observed_at": "2026-10-22T18:05:00Z"}
+   ]}
 ]
 ```
 
@@ -90,6 +91,9 @@ Collectors and signers skip missing/invalid timestamps and those over 30 seconds
 in the future. Empty inventories succeed; sources advertising runners with no
 valid records fail. Duplicate runner URLs use the newest record and its owning
 address; ties keep the first in source, entry, then runner order.
+For each base URL, the entry with the newest retained runner observation
+determines `orchestrator`. If that entry omits the field, the merged entry omits
+it too. Equal timestamps keep source and entry order.
 
 ## Remote signer HTTP
 
@@ -107,13 +111,32 @@ response's `address` retains the orchestrator HTTP(S) base URL described above.
 
 `GET /discover-orchestrators` returns cached runner inventories.
 
-After [deduplicating runners](#discovery-http), it filters by exact `app` and GPU
-name (`gpu`). Repeated values match any value within a filter; both filters must
-match when supplied together. `caps` and payment price ceilings do not apply.
+After [deduplicating runners](#discovery-http), the signer matches `app` and GPU
+name (`gpu`) exactly. It matches `orchestrator` against the advertised Ethereum
+address case-insensitively, including the `0x` prefix. A match can use any of a
+filter's repeated values and must satisfy all supplied filters. An `orchestrator`
+filter excludes entries without an address. Empty or invalid values match no
+address.
+`caps` and payment price ceilings do not apply.
 Results contain `address`, matching `runners`, and `last_seen`, the successful
-poll time of the cached source in UTC. At least one usable cached inventory yields
-HTTP 200 (possibly `[]`); none yields 503. Cached results can remain available
-while a source is unreachable.
+poll time of the cached source in UTC. A usable cache with no matches yields HTTP
+200 and `[]`. The signer returns 503 when no usable cache is available. Cached
+results can remain available while a source is unreachable.
+
+Runner details are abbreviated in this example.
+
+```json
+[
+  {
+    "address": "https://orch.example.com:8935",
+    "orchestrator": "0x1111111111111111111111111111111111111111",
+    "runners": [
+      {"url": "https://orch.example.com:8935/apps/a1/app", "app": "example", "observed_at": "2026-10-22T18:05:00Z"}
+    ],
+    "last_seen": "2026-10-22T18:05:01Z"
+  }
+]
+```
 
 Grants restrict outbound connections, not returned URLs. See
 [signer discovery configuration](signer.md#configure-discovery).
