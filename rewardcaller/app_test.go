@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,21 +64,22 @@ func TestPassOutcomes(t *testing.T) {
 		{"already rewarded", with(func(s *eth.RewardStatus) { s.LastRewardRound = big.NewInt(9) }), nil, nil, outcomeAlreadyRewarded, 0, ""},
 		{"round not initialized", with(func(s *eth.RewardStatus) { s.Initialized = false }), nil, nil, outcomeUninitialized, 0, ""},
 		{"status unavailable", ready, errors.New("rpc down"), nil, outcomeFailed, 0, "status"},
+		{"transaction pending", ready, nil, errPending, outcomePending, 1, ""},
+		{"replacement skipped", ready, nil, stageError{"confirm", errNotNeeded}, outcomePending, 1, ""},
 		{"transaction fails", ready, nil, stageError{"confirm", errors.New("transaction reverted")}, outcomeFailed, 1, "confirm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeChain{status: map[common.Address]eth.RewardStatus{orchestrator: tc.status}, err: tc.err, reward: tc.reward}
-			results := pass(t.Context(), f, wallet, []common.Address{orchestrator})
-			require.Len(t, results, 1)
-			require.Equal(t, tc.outcome, results[0].Outcome)
+			r := rewardOne(t.Context(), f, wallet, orchestrator)
+			require.Equal(t, tc.outcome, r.Outcome)
 			require.Len(t, f.calls, tc.calls)
 			if tc.stage != "" {
-				require.Equal(t, tc.stage, failureStage(results[0].Err))
+				require.Equal(t, tc.stage, failureStage(r.Err))
 			} else {
-				require.NoError(t, results[0].Err)
+				require.NoError(t, r.Err)
 			}
 			if tc.outcome == outcomeRewarded {
-				require.Equal(t, big.NewInt(9), results[0].LastRewardRound)
+				require.Equal(t, big.NewInt(8), r.LastRewardRound, "the gauge follows the round read on chain")
 			}
 		})
 	}
@@ -101,6 +103,7 @@ func serviceParams(t *testing.T, f *test.RedemptionRPC) Params {
 	require.NoError(t, err)
 	f.Mu.Lock()
 	f.Wallet, f.RewardCaller = key.Address(), key.Address()
+	f.OnMine = func(tx *types.Transaction) { f.LastRewardRound, f.FinalizedNonce = f.Round, tx.Nonce()+1 } // Runs under f.Mu.
 	f.Mu.Unlock()
 	rpc, err := url.Parse(f.Server.URL)
 	require.NoError(t, err)
@@ -143,6 +146,7 @@ func TestServeRefusesWalletsThatControlStake(t *testing.T) {
 			p.Orchestrators = append(p.Orchestrators, f.Wallet.Hex())
 		}, "is a configured orchestrator"},
 		{"no orchestrator authorizes it", func(f *test.RedemptionRPC, _ *Params) { f.RewardCaller = common.HexToAddress("0x0200") }, "reward-caller set"},
+		{"every lookup fails", func(f *test.RedemptionRPC, _ *Params) { f.LookupError = orchestrator }, "read reward callers"},
 		{"wrong chain", func(_ *test.RedemptionRPC, p *Params) { *p.ChainID = 2 }, "chain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,53 +161,76 @@ func TestServeRefusesWalletsThatControlStake(t *testing.T) {
 	}
 }
 
-func TestServeCallsRewardOncePerRound(t *testing.T) {
+func start(t *testing.T, p Params) *safeBuffer {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	logs, done := new(safeBuffer), make(chan error, 1)
+	go func() { done <- Serve(ctx, p, logs) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-done)
+	})
+	return logs
+}
+
+func TestServeRewardLifecycle(t *testing.T) {
 	f := test.NewRedemptionRPC(t)
 	p := serviceParams(t, f)
 	f.Mu.Lock()
-	f.MineAfter = 1
-	f.OnSend = func(*types.Transaction) { f.LastRewardRound = f.Round } // OnSend runs under f.Mu.
+	f.MineAfter = 1 // Each reward lands when it is mined, not when it is sent.
 	f.Mu.Unlock()
-	ctx, cancel := context.WithCancel(t.Context())
-	var logs safeBuffer
-	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, p, &logs) }()
-	ready := func() bool {
+	logs := start(t, p)
+	sent := func(n int) func() bool { return func() bool { return len(f.Transactions()) == n } }
+	set := func(change func()) {
+		f.Mu.Lock()
+		defer f.Mu.Unlock()
+		change()
+	}
+	require.Eventually(t, sent(1), 5*time.Second, 20*time.Millisecond, "logs: %s", logs.String())
+	require.True(t, bytes.HasPrefix(f.Transactions()[0].Data(), rewardForTranscoder), "only delegated reward is sent")
+	sender, err := types.Sender(types.LatestSignerForChainID(big.NewInt(1)), f.Transactions()[0])
+	require.NoError(t, err)
+	require.Equal(t, f.Wallet, sender)
+
+	// The next poll sees the round rewarded and sends nothing.
+	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "outcome=already_rewarded") }, 5*time.Second, 20*time.Millisecond)
+	require.Len(t, f.Transactions(), 1)
+	set(func() { f.Round = 2 })
+	require.Eventually(t, sent(2), 5*time.Second, 20*time.Millisecond, "logs: %s", logs.String())
+
+	// A revoked orchestrator is skipped until it authorizes the wallet again.
+	set(func() { f.RewardCaller, f.Round = common.HexToAddress("0x0200"), 3 })
+	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "outcome=unauthorized") }, 5*time.Second, 20*time.Millisecond)
+	require.Len(t, f.Transactions(), 2)
+	set(func() { f.RewardCaller = f.Wallet })
+	require.Eventually(t, sent(3), 5*time.Second, 20*time.Millisecond, "logs: %s", logs.String())
+}
+
+func TestServeStartsWhenAnotherLookupFails(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	p := serviceParams(t, f)
+	broken := common.HexToAddress("0x1004")
+	p.Orchestrators = []string{broken.Hex(), orchestrator.Hex()}
+	f.Mu.Lock()
+	f.LookupError = broken
+	f.Mu.Unlock()
+	logs := start(t, p)
+	require.Eventually(t, func() bool {
 		response, err := http.Get("http://" + p.MetricsListen.String() + "/readyz")
 		if err != nil {
 			return false
 		}
 		_ = response.Body.Close()
 		return response.StatusCode == http.StatusOK
-	}
-	require.Eventually(t, ready, 5*time.Second, 20*time.Millisecond, "logs: %s", logs.String())
-	sent := f.Transactions()
-	require.Len(t, sent, 1)
-	require.True(t, bytes.HasPrefix(sent[0].Data(), rewardForTranscoder), "only delegated reward is sent")
-	signer := types.LatestSignerForChainID(big.NewInt(1))
-	sender, err := types.Sender(signer, sent[0])
-	require.NoError(t, err)
-	require.Equal(t, f.Wallet, sender)
-	require.Contains(t, logs.String(), "called reward")
-
-	// The next pass sees the round rewarded and sends nothing.
-	time.Sleep(1500 * time.Millisecond)
-	require.Len(t, f.Transactions(), 1)
-	require.Contains(t, logs.String(), "outcome=already_rewarded")
-	cancel()
-	require.NoError(t, <-done)
+	}, 5*time.Second, 20*time.Millisecond, "logs: %s", logs.String())
+	require.Contains(t, logs.String(), "authorization lookup failed")
 }
 
 func TestBroadcastPolicy(t *testing.T) {
 	f := test.NewRedemptionRPC(t)
 	p := serviceParams(t, f)
-	key, err := eth.OpenKeystoreFile(p.KeystoreFile, p.KeystorePasswordFile)
-	require.NoError(t, err)
-	rpc, err := eth.NewRPC(p.RPCURL, nil)
-	require.NoError(t, err)
-	t.Cleanup(rpc.Close)
-	contracts, err := eth.NewContracts(rpc, *p.Controller)
-	require.NoError(t, err)
+	caller := newProtocol(t, p, 0)
+	key, contracts := caller.key, caller.Contracts
 	bonding, err := contracts.Resolve(t.Context(), "bondingManager")
 	require.NoError(t, err)
 	id := big.NewInt(1)
@@ -241,9 +268,8 @@ func (b *safeBuffer) String() string {
 	return b.buf.String()
 }
 
-func TestRewardReusesNonceAfterRejectedBroadcast(t *testing.T) {
-	f := test.NewRedemptionRPC(t)
-	p := serviceParams(t, f)
+func newProtocol(t *testing.T, p Params, replacements uint64) *protocol {
+	t.Helper()
 	key, err := eth.OpenKeystoreFile(p.KeystoreFile, p.KeystorePasswordFile)
 	require.NoError(t, err)
 	rpc, err := eth.NewRPC(p.RPCURL, nil)
@@ -251,11 +277,16 @@ func TestRewardReusesNonceAfterRejectedBroadcast(t *testing.T) {
 	t.Cleanup(rpc.Close)
 	contracts, err := eth.NewContracts(rpc, *p.Controller)
 	require.NoError(t, err)
-	caller := protocol{Contracts: contracts, key: key, chainID: big.NewInt(1), wait: eth.WaitOptions{Timeout: time.Second}}
+	return &protocol{Contracts: contracts, key: key, chainID: big.NewInt(1), wait: eth.WaitOptions{Timeout: 200 * time.Millisecond, MaxReplacements: replacements}}
+}
+
+func TestRewardReusesNonceAfterRejectedBroadcast(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 0)
 	f.Mu.Lock()
 	f.RejectNext, f.MineAfter = true, 2
 	f.Mu.Unlock()
-	_, err = caller.Reward(t.Context(), orchestrator)
+	_, err := caller.Reward(t.Context(), orchestrator)
 	require.Equal(t, "broadcast", failureStage(err))
 	_, err = caller.Reward(t.Context(), orchestrator)
 	require.NoError(t, err)
@@ -264,9 +295,61 @@ func TestRewardReusesNonceAfterRejectedBroadcast(t *testing.T) {
 	require.Equal(t, sent[0].Nonce(), sent[1].Nonce(), "a rejected transaction must not leave a nonce gap")
 }
 
-func TestReadinessCountsOnlyConfirmedAuthorization(t *testing.T) {
-	round := big.NewInt(9)
-	require.Zero(t, authorizedCount([]rewardCheck{{Outcome: outcomeFailed}, {Outcome: outcomeUnauthorized, Round: round}}),
-		"failed status reads and unauthorized orchestrators confirm nothing")
-	require.Equal(t, 2, authorizedCount([]rewardCheck{{Outcome: outcomeAlreadyRewarded, Round: round}, {Outcome: outcomeFailed, Round: round}, {Outcome: outcomeFailed}}))
+func TestRewardKeepsUnresolvedTransactionOnOneNonce(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		lostResponse bool
+		replacements uint64
+		stage        string
+	}{
+		{"confirmation timeout", false, 1, "confirm"},
+		{"accepted send with lost response", true, 0, "broadcast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := test.NewRedemptionRPC(t)
+			p := serviceParams(t, f)
+			caller := newProtocol(t, p, tc.replacements)
+			f.Mu.Lock()
+			f.LoseNextResponse = tc.lostResponse
+			f.Mu.Unlock()
+			_, err := caller.Reward(t.Context(), orchestrator)
+			require.Equal(t, tc.stage, failureStage(err))
+			nonces := func() map[uint64]bool {
+				seen := map[uint64]bool{}
+				for _, tx := range f.Transactions() {
+					seen[tx.Nonce()] = true
+				}
+				return seen
+			}
+			require.Len(t, nonces(), 1)
+
+			// A restarted service finds the transaction by nonce and sends nothing.
+			_, err = newProtocol(t, p, 0).Reward(t.Context(), orchestrator)
+			require.ErrorIs(t, err, errPending)
+			require.Len(t, nonces(), 1)
+
+			// The same service resumes waiting on it, with replacements on the same nonce.
+			_, err = caller.Reward(t.Context(), orchestrator)
+			require.Equal(t, "confirm", failureStage(err))
+			require.Len(t, nonces(), 1)
+
+			// Once it lands, nothing more is sent; the next status read decides.
+			sent := f.Transactions()
+			f.Mine(sent[len(sent)-1], true)
+			_, err = caller.Reward(t.Context(), orchestrator)
+			require.ErrorIs(t, err, errPending)
+			require.Len(t, f.Transactions(), len(sent))
+		})
+	}
+}
+
+func TestRewardStopsReplacingAfterRevocation(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 1)
+	f.Mu.Lock()
+	f.OnSend = func(*types.Transaction) { f.RewardCaller = common.HexToAddress("0x0200") } // Revoked while pending.
+	f.Mu.Unlock()
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.ErrorIs(t, err, errNotNeeded)
+	require.Len(t, f.Transactions(), 1, "a revoked reward is not replaced")
 }

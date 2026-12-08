@@ -17,6 +17,7 @@ const (
 	outcomeRewarded        = "rewarded"
 	outcomeAlreadyRewarded = "already_rewarded"
 	outcomeUninitialized   = "round_not_initialized"
+	outcomePending         = "pending"
 	outcomeInactive        = "inactive"
 	outcomeUnauthorized    = "unauthorized"
 	outcomeFailed          = "failed"
@@ -55,15 +56,6 @@ func failureStage(err error) string {
 	return "unknown"
 }
 
-// pass checks the orchestrators in order, so one wallet's transactions stay sequential.
-func pass(ctx context.Context, c chain, wallet common.Address, orchestrators []common.Address) []rewardCheck {
-	results := make([]rewardCheck, 0, len(orchestrators))
-	for _, orchestrator := range orchestrators {
-		results = append(results, rewardOne(ctx, c, wallet, orchestrator))
-	}
-	return results
-}
-
 func rewardOne(ctx context.Context, c chain, wallet, orchestrator common.Address) rewardCheck {
 	r := rewardCheck{Orchestrator: orchestrator}
 	status, err := c.RewardStatus(ctx, orchestrator)
@@ -84,59 +76,98 @@ func rewardOne(ctx context.Context, c chain, wallet, orchestrator common.Address
 		r.Outcome = outcomeUninitialized
 	default:
 		r.Transaction, r.Err = c.Reward(ctx, orchestrator)
-		r.Outcome = outcomeRewarded
-		if r.Err != nil {
+		switch {
+		case errors.Is(r.Err, errPending), errors.Is(r.Err, errNotNeeded): // The held transaction's fate is unknown, not a failure.
+			r.Outcome, r.Err = outcomePending, nil
+		case r.Err != nil:
 			r.Outcome = outcomeFailed
-		} else {
-			r.LastRewardRound = status.Round
+		default:
+			r.Outcome = outcomeRewarded
 		}
 	}
 	return r
 }
 
-// authorizedCount counts orchestrators whose status was read and that authorize this
-// wallet; a failed read confirms nothing.
-func authorizedCount(results []rewardCheck) int {
-	count := 0
-	for _, r := range results {
-		if r.Round != nil && r.Outcome != outcomeUnauthorized {
-			count++
-		}
-	}
-	return count
-}
+// errPending means a transaction from this wallet is still unresolved, so nothing new is sent.
+var errPending = errors.New("wallet transaction pending")
 
-// protocol submits delegated reward calls from the dedicated wallet.
+// protocol submits delegated reward calls from the dedicated wallet. At most one
+// transaction is outstanding: a second submission at the next nonce would queue
+// behind it and could revert after the first lands.
 type protocol struct {
 	*eth.Contracts
-	key     *eth.Key
-	chainID *big.Int
-	wait    eth.WaitOptions
+	key         *eth.Key
+	chainID     *big.Int
+	wait        eth.WaitOptions
+	outstanding *eth.SignedTransaction // Latest attempt not known to be resolved.
+	target      common.Address         // Orchestrator the outstanding transaction rewards.
 }
 
 // Reward plans rewardForTranscoder, which simulates the call first: an
-// unauthorized caller or a round already rewarded fails before signing.
-func (p protocol) Reward(ctx context.Context, orchestrator common.Address) (common.Hash, error) {
-	plan, err := p.RewardForTranscoder(ctx, p.key.Address(), orchestrator)
+// unauthorized caller or a round already rewarded fails before signing. The
+// wallet's confirmed and pending nonces decide whether anything is in flight,
+// including a transaction from before a restart, so no error text is classified.
+func (p *protocol) Reward(ctx context.Context, orchestrator common.Address) (common.Hash, error) {
+	wallet := p.key.Address()
+	latest, err := p.RPC.NonceAt(ctx, wallet)
+	if err != nil {
+		return common.Hash{}, stageError{"nonce", err}
+	}
+	pending, err := p.RPC.PendingNonceAt(ctx, wallet)
+	if err != nil {
+		return common.Hash{}, stageError{"nonce", err}
+	}
+	if tx := p.outstanding; tx != nil {
+		switch {
+		case latest > tx.Nonce: // Mined; the next status read decides what is left to do.
+			p.outstanding = nil
+			return tx.Hash, errPending
+		case pending == latest: // The node never kept it, so submit fresh on this nonce.
+			p.outstanding = nil
+		case p.target == orchestrator:
+			return p.confirm(ctx, orchestrator, *tx)
+		}
+	}
+	if pending > latest {
+		return common.Hash{}, errPending
+	}
+	plan, err := p.RewardForTranscoder(ctx, wallet, orchestrator)
 	if err != nil {
 		return common.Hash{}, stageError{"simulate", err}
 	}
+	p.ResetNonceReservation(wallet) // Nothing is in flight: take the node's pending nonce.
 	signed, err := p.Prepare(ctx, plan, p.key, p.chainID)
 	if err != nil {
 		return common.Hash{}, stageError{"sign", err}
 	}
-	// Rewards are sent one at a time. After any failure the next nonce comes from
-	// the node's pending count, so a transaction it never received leaves no gap
-	// that would block every later reward from this wallet.
+	p.outstanding, p.target = &signed, orchestrator
 	if err = p.Broadcast(ctx, signed); err != nil {
-		p.ResetNonceReservation(signed.From)
 		return signed.Hash, stageError{"broadcast", err}
 	}
-	confirmation, err := p.WaitConfirmation(ctx, signed, p.key, p.wait, nil)
+	return p.confirm(ctx, orchestrator, signed)
+}
+
+var errNotNeeded = errors.New("reward no longer needed or authorized")
+
+// confirm waits on tx and keeps every fee replacement on its nonce. Before each
+// replacement it rereads the orchestrator, because BondingManager rejects a call
+// mined after the authorization was revoked or the round was rewarded.
+func (p *protocol) confirm(ctx context.Context, orchestrator common.Address, tx eth.SignedTransaction) (common.Hash, error) {
+	confirmation, err := p.WaitConfirmation(ctx, tx, p.key, p.wait, func(next eth.SignedTransaction, _ eth.TransactionPlan) error {
+		status, err := p.RewardStatus(ctx, orchestrator)
+		if err != nil {
+			return err
+		}
+		if status.RewardCaller != p.key.Address() || status.Rewarded() {
+			return errNotNeeded
+		}
+		p.outstanding = &next
+		return nil
+	})
 	if err != nil {
-		p.ResetNonceReservation(signed.From)
-		return signed.Hash, stageError{"confirm", err}
+		return tx.Hash, stageError{"confirm", err}
 	}
+	p.outstanding = nil
 	return confirmation.Hash, nil
 }
 

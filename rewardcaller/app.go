@@ -49,32 +49,40 @@ type Params struct {
 	PrintConfig             bool            `optional:"true" boa:"noconfig,noenv" descr:"Print audited redacted TOML configuration"`
 }
 
+// Validate checks the configuration without starting anything.
 func (p Params) Validate() error {
+	_, err := p.validate()
+	return err
+}
+
+// validate returns the parsed orchestrator addresses so Serve parses them once.
+func (p Params) validate() ([]common.Address, error) {
 	if p.Network == "offchain" {
-		return errors.New("reward caller requires an on-chain network")
+		return nil, errors.New("reward caller requires an on-chain network")
 	}
 	if p.ChainID == nil || *p.ChainID == 0 || p.Controller == nil || *p.Controller == (common.Address{}) {
-		return errors.New("reward caller requires chain-id and controller-address")
+		return nil, errors.New("reward caller requires chain-id and controller-address")
 	}
 	if p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
-		return errors.New("reward caller requires a keystore password or password file")
+		return nil, errors.New("reward caller requires a keystore password or password file")
 	}
 	if !p.MetricsListen.IsValid() {
-		return errors.New("metrics-listen requires an IP:port address")
+		return nil, errors.New("metrics-listen requires an IP:port address")
 	}
 	if err := destination.ValidateURL(p.RPCURL); err != nil {
-		return errors.New("reward caller requires a valid RPC URL")
+		return nil, errors.New("reward caller requires a valid RPC URL")
 	}
-	if _, err := p.orchestrators(); err != nil {
-		return err
+	orchestrators, err := p.orchestrators()
+	if err != nil {
+		return nil, err
 	}
 	if p.PollInterval < time.Second || p.RewardTxTimeout <= 0 || p.RewardMaxTxReplacements < 0 {
-		return errors.New("poll interval must be at least 1s; transaction timeout must be positive and replacements nonnegative")
+		return nil, errors.New("poll interval must be at least 1s; transaction timeout must be positive and replacements nonnegative")
 	}
 	if p.RewardMaxFeePerGas != nil && p.RewardMaxFeePerGas.IsZero() {
-		return errors.New("maximum reward fee must be positive")
+		return nil, errors.New("maximum reward fee must be positive")
 	}
-	return nil
+	return orchestrators, nil
 }
 
 func (p Params) orchestrators() ([]common.Address, error) {
@@ -108,9 +116,6 @@ func Root(out, errOut io.Writer) *cobra.Command {
 			if p.PrintConfig {
 				return toml.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"Network": p.Network, "MetricsListen": p.MetricsListen.String(), "Account": p.Account, "Orchestrators": p.Orchestrators, "ChainID": p.ChainID, "Controller": p.Controller, "PollInterval": p.PollInterval.String(), "RewardTxTimeout": p.RewardTxTimeout.String(), "RewardMaxTxReplacements": p.RewardMaxTxReplacements, "RewardMaxFeePerGas": p.RewardMaxFeePerGas})
 			}
-			if err := p.Validate(); err != nil {
-				return boa.NewUserInputError(err)
-			}
 			return Serve(cmd.Context(), *p, cmd.ErrOrStderr())
 		}}, &p.ConfigFile).ToCobra()
 	cmd.SetOut(out)
@@ -126,10 +131,10 @@ func authorizationHint(wallet common.Address) string {
 }
 
 func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
-	if err := p.Validate(); err != nil {
-		return err
+	orchestrators, err := p.validate()
+	if err != nil {
+		return boa.NewUserInputError(err)
 	}
-	orchestrators, _ := p.orchestrators()
 	ctx, cancel := signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(logOut, nil)).With("component", "reward-caller")
@@ -162,23 +167,32 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	if err = contracts.CheckDedicatedWallet(ctx, wallet); err != nil {
 		return fmt.Errorf("check dedicated reward caller wallet: %w", err)
 	}
-	authorized := 0
+	// One confirmed authorization is enough to start; polling checks every target.
+	snapshot, err := contracts.Inspect(ctx)
+	if err != nil {
+		return err
+	}
+	var lookupErr error
+	authorized := false
 	for _, orchestrator := range orchestrators {
-		status, err := contracts.RewardStatus(ctx, orchestrator)
+		reward, err := snapshot.Call(ctx, "bondingManager", "transcoderToRewardCaller", orchestrator)
 		if err != nil {
-			return fmt.Errorf("read reward status for %s: %w", orchestrator, err)
-		}
-		if status.RewardCaller == wallet {
-			authorized++
+			lookupErr = err
+			logger.Warn("authorization lookup failed", "event", "authorization_lookup", "orchestrator", orchestrator, "error_kind", observability.ErrorKind(err))
 			continue
 		}
-		logger.Warn("orchestrator has not authorized this wallet; skipping it", "event", "unauthorized", "orchestrator", orchestrator, "reward_caller", status.RewardCaller, "fix", authorizationHint(wallet))
+		if authorized = reward[0].(common.Address) == wallet; authorized {
+			break
+		}
 	}
-	if authorized == 0 {
+	if !authorized {
+		if lookupErr != nil {
+			return fmt.Errorf("read reward callers: %w", lookupErr)
+		}
 		return fmt.Errorf("no configured orchestrator authorizes %s as its reward caller; %s", wallet, authorizationHint(wallet))
 	}
 	contracts.BeforeBroadcast = broadcastPolicy(contracts, id)
-	caller := protocol{Contracts: contracts, key: key, chainID: id, wait: eth.WaitOptions{Timeout: p.RewardTxTimeout, MaxReplacements: uint64(p.RewardMaxTxReplacements)}}
+	caller := &protocol{Contracts: contracts, key: key, chainID: id, wait: eth.WaitOptions{Timeout: p.RewardTxTimeout, MaxReplacements: uint64(p.RewardMaxTxReplacements)}}
 
 	// A pass may wait for every transaction, including fee replacements.
 	staleAfter := 2*p.PollInterval + time.Duration(len(orchestrators)*(p.RewardMaxTxReplacements+1))*p.RewardTxTimeout
@@ -220,7 +234,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			check, done := context.WithTimeout(work, 30*time.Second)
 			walletErr := contracts.CheckDedicatedWallet(check, wallet)
 			done()
-			var results []rewardCheck
+			ready := false
 			if walletErr != nil {
 				reason := observability.ErrorKind(walletErr)
 				if errors.Is(walletErr, eth.ErrDedicatedWalletIsOrchestrator) || errors.Is(walletErr, eth.ErrDedicatedWalletHasStake) {
@@ -228,19 +242,21 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 				}
 				logger.Error("reward caller wallet check failed; skipping pass", "event", "wallet_check", "error_kind", reason)
 			} else {
-				results = pass(work, caller, wallet, orchestrators)
-			}
-			for _, r := range results {
-				labels := observability.Labels{"orchestrator": r.Orchestrator.Hex()}
-				metrics.Add("reward_caller_checks_total", 1, labels.With("outcome", r.Outcome))
-				if r.Round != nil {
-					metrics.Gauge("reward_caller_authorized", labels).Set(observability.Bool(r.Outcome != outcomeUnauthorized))
+				// Orchestrators are checked in order so the wallet's transactions stay sequential.
+				for _, orchestrator := range orchestrators {
+					r := rewardOne(work, caller, wallet, orchestrator)
+					labels := observability.Labels{"orchestrator": r.Orchestrator.Hex()}
+					metrics.Add("reward_caller_checks_total", 1, labels.With("outcome", r.Outcome))
+					if r.Round != nil {
+						metrics.Gauge("reward_caller_authorized", labels).Set(observability.Bool(r.Outcome != outcomeUnauthorized))
+						ready = ready || r.Outcome != outcomeUnauthorized
+					}
+					if r.LastRewardRound != nil {
+						metrics.Gauge("reward_caller_last_reward_round", labels).Set(float64(r.LastRewardRound.Uint64()))
+					}
+					logResult(logger, r, previous[r.Orchestrator], wallet)
+					previous[r.Orchestrator] = r.Outcome
 				}
-				if r.LastRewardRound != nil {
-					metrics.Gauge("reward_caller_last_reward_round", labels).Set(float64(r.LastRewardRound.Uint64()))
-				}
-				logResult(logger, r, previous[r.Orchestrator], wallet)
-				previous[r.Orchestrator] = r.Outcome
 			}
 			check, done = context.WithTimeout(work, 15*time.Second)
 			balance, balanceErr := rpc.BalanceAt(check, wallet, nil)
@@ -251,7 +267,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			}
 			status.Lock()
 			status.completed = time.Now()
-			status.ready = walletErr == nil && funded && authorizedCount(results) > 0
+			status.ready = ready && funded
 			status.Unlock()
 			metrics.Gauge("reward_caller_last_pass_timestamp_seconds", nil).Set(float64(time.Now().Unix()))
 			select {
@@ -261,7 +277,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			}
 		}
 	})
-	logger.Info("reward caller started", "event", "started", "wallet", wallet, "orchestrators", len(orchestrators), "authorized", authorized, "metrics_listen", p.MetricsListen)
+	logger.Info("reward caller started", "event", "started", "wallet", wallet, "orchestrators", len(orchestrators), "metrics_listen", p.MetricsListen)
 	select {
 	case <-ctx.Done():
 	case err := <-errs:
