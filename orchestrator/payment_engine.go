@@ -28,22 +28,23 @@ const paymentChallengeLifetime = 40 // Protocol L1 blocks.
 // PaymentEngine owns process-local payment challenges and session accounting.
 // Winning tickets and redemption state are durable in the orchestrator redeemer.
 type PaymentEngine struct {
-	metrics         *observability.Metrics
-	identity        func(string, string) observability.Identity
-	registration    func(string) *appLifetime
-	mu              sync.Mutex
-	store           *RedeemerDB
-	chain           pm.PaymentChain
-	recipient       ethcommon.Address
-	faceValue       *big.Int
-	winProb         *big.Int
-	sizing          *TicketSizing
-	secret          [32]byte
-	authSecret      [32]byte
-	sessions        map[string]*paymentSession
-	ticketNonces    map[string]*recipientNonces
-	nonceCount      int
-	lastSeenBlock   *big.Int
+	metrics       *observability.Metrics
+	identity      func(string, string) observability.Identity
+	registration  func(string) *appLifetime
+	mu            sync.Mutex
+	store         *RedeemerDB
+	chain         pm.PaymentChain
+	recipient     ethcommon.Address
+	faceValue     *big.Int
+	winProb       *big.Int
+	sizing        *TicketSizing
+	secret        [32]byte
+	authSecret    [32]byte
+	sessions      map[string]*paymentSession
+	ticketNonces  map[string]*recipientNonces
+	nonceCount    int
+	lastSeenBlock *big.Int
+
 	lastDirectBlock *big.Int
 	lastDirectHash  ethcommon.Hash
 }
@@ -117,9 +118,6 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 	}
 	snapshot, faceValue, winProb, err := e.quoteTicket(ctx, payer, price, unit)
 	if err != nil {
-		return Challenge{}, err
-	}
-	if err := e.observeSnapshot(snapshot); err != nil {
 		return Challenge{}, err
 	}
 	active, err := e.chain.IsActiveAt(ctx, e.recipient, snapshot)

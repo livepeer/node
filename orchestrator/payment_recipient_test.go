@@ -369,6 +369,27 @@ func TestRecipientRechecksObservationsAfterPayerFunds(t *testing.T) {
 	}
 }
 
+func TestFailedAdaptiveRefreshObservesExpiry(t *testing.T) {
+	legacy, chain, key, _ := newRecipientTestEngine(t)
+	sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+	e, err := NewAdaptivePaymentEngine(legacy.store, chain, legacy.recipient, legacy.faceValue, sizing)
+	require.NoError(t, err)
+	info := issueRecipientParams(t, e, key)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	chain.onActiveCheck = func() {
+		chain.onActiveCheck = nil
+		chain.block = new(big.Int).SetBytes(info.TicketParams.ExpirationBlock).Int64()
+		chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+			funds.Deposit.SetInt64(0)
+			return funds, nil
+		}
+		_, err := e.RefreshChallenge(t.Context(), info.Auth.SessionID, payer, "https://orch.example")
+		require.ErrorIs(t, err, pm.ErrPayerUnavailable)
+	}
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment)
+	requireNoRecipientCredit(t, e, payer)
+}
+
 func TestRejectedDirectObservationsKeepReplayGuards(t *testing.T) {
 	e, chain, key, _ := newRecipientTestEngine(t)
 	info := issueRecipientParams(t, e, key)
