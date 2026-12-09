@@ -7,11 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	ethereum "github.com/ethereum/go-ethereum"
 	"math/big"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/livepeer/node/eth"
@@ -130,14 +131,27 @@ func (r *redemptionRecovery) prepareReplacement(ctx context.Context, previous, n
 			return errors.Join(errReplacementDeferred, err)
 		}
 	}
-	if r.chain.Contracts.CheckRedemptionCost {
+	standalone := r.store.binding.Role == "redeemer"
+	if standalone || r.chain.Contracts.CheckRedemptionCost {
 		ticket, err := r.store.winningTicket(ctx, sig)
 		if err != nil {
 			return err
 		}
 		cost := new(big.Int).Mul(new(big.Int).SetUint64(next.Gas()), next.GasFeeCap())
-		if ticket.FaceValue.Cmp(cost) <= 0 {
+		if r.chain.Contracts.CheckRedemptionCost && ticket.FaceValue.Cmp(cost) <= 0 {
 			return errors.Join(errReplacementDeferred, eth.ErrUneconomicalRedemption)
+		}
+		if standalone {
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			finalized, err := r.chain.RedemptionSnapshot(probe, "finalized")
+			if err != nil || !finalized.ValidTicketRound(ticket.CreationRound) {
+				return errors.Join(errReplacementDeferred, err)
+			}
+			hash, err := r.chain.RoundHashAt(probe, ticket.CreationRound, finalized)
+			if err != nil || hash == (common.Hash{}) || hash != ticket.CreationRoundBlockHash {
+				return errors.Join(errReplacementDeferred, err)
+			}
 		}
 	}
 	return r.store.recordTransaction(ctx, sig, identity, previous.Hash().Hex())
@@ -248,15 +262,22 @@ func terminalRedemption(phase string) bool {
 
 // resume first restores each active upstream queue job. Old 'sending' rows are
 // uncertain sends, not permanent blockers. Failed groups remain receipt-visible.
-func (r *redemptionRecovery) resume(ctx context.Context) []error {
+func (r *redemptionRecovery) resume(ctx context.Context, readRoundHash func(int64) (common.Hash, bool)) []error {
 	var failures []error
 	// Repair old reservations even when no eligible ticket triggers Next. Never
 	// reset the upstream cursor on an ambiguous pending-nonce observation.
-	floor, err := r.store.SavedNonceFloor(ctx, r.key.Address())
+	address := r.key.Address()
+	floor, err := r.store.SavedNonceFloor(ctx, address)
+	var finalized bool
 	if err == nil && floor > 0 {
-		r.nonces.Lock(r.key.Address())
-		_, err = r.PendingNonceAt(ctx, r.key.Address())
-		r.nonces.Unlock(r.key.Address())
+		// A finalized receipt at the highest acknowledged nonce proves the
+		// whole floor is consumed, including any same-nonce replacements.
+		err = r.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM redemption_transactions WHERE redeemer_address=? AND nonce=? AND phase IN ('confirmed','reverted'))`, address.Hex(), strconv.FormatUint(floor-1, 10)).Scan(&finalized)
+	}
+	if err == nil && floor > 0 && !finalized {
+		r.nonces.Lock(address)
+		_, err = r.PendingNonceAt(ctx, address)
+		r.nonces.Unlock(address)
 	}
 	if err != nil && !errors.Is(err, errRecoveringNonce) {
 		failures = append(failures, err)
@@ -265,7 +286,7 @@ func (r *redemptionRecovery) resume(ctx context.Context) []error {
 	failures = append(failures, r.pendingErrors...)
 	r.pendingErrors = nil
 	r.mu.Unlock()
-	query := `SELECT t.rowid,t.root_hash,t.raw_transaction,t.phase FROM winning_tickets w JOIN redemption_attempts a ON a.sig=w.sig JOIN redemption_transactions t ON t.hash=w.tx_hash WHERE a.phase IN ('prepared','broadcast','submitted','mined')`
+	query := `SELECT t.rowid,t.root_hash,t.raw_transaction,t.phase,w.creation_round,w.creation_round_block_hash FROM winning_tickets w JOIN redemption_attempts a ON a.sig=w.sig JOIN redemption_transactions t ON t.hash=w.tx_hash WHERE a.phase IN ('prepared','broadcast','submitted','mined')`
 	after, end, err := r.store.recoveryCursor.bounds(ctx, r.store.db)
 	if err != nil {
 		return append(failures, err)
@@ -281,12 +302,14 @@ func (r *redemptionRecovery) resume(ctx context.Context) []error {
 		root  common.Hash
 		raw   []byte
 		phase string
+		round int64
+		hash  string
 	}
 	var jobs []job
 	for rows.Next() {
 		var root string
 		var j job
-		if err := rows.Scan(&j.id, &root, &j.raw, &j.phase); err != nil {
+		if err := rows.Scan(&j.id, &root, &j.raw, &j.phase, &j.round, &j.hash); err != nil {
 			rows.Close()
 			return []error{err}
 		}
@@ -306,6 +329,13 @@ func (r *redemptionRecovery) resume(ctx context.Context) []error {
 		}
 		visited++
 		r.store.recoveryCursor.after.Store(j.id)
+		resend := j.phase == "prepared" || j.phase == "broadcast" || j.phase == "sending"
+		if r.store.binding.Role == "redeemer" {
+			hash, known := readRoundHash(j.round)
+			if !known || hash == (common.Hash{}) || hash != common.HexToHash(j.hash) {
+				continue
+			}
+		}
 
 		r.mu.Lock()
 		active := r.tracking[j.root]
@@ -335,7 +365,7 @@ func (r *redemptionRecovery) resume(ctx context.Context) []error {
 			}
 		}
 		if err == nil {
-			if j.phase == "prepared" || j.phase == "broadcast" || j.phase == "sending" {
+			if resend {
 				// No live sender exists for this group; recover a crash during a send.
 				if j.phase == "sending" {
 					_, err = r.store.db.ExecContext(ctx, "UPDATE redemption_transactions SET phase='broadcast' WHERE hash=? AND phase='sending'", tx.Hash().Hex())

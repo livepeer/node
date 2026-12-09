@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,6 +168,8 @@ func TestRedemptionReplacementAndFinality(t *testing.T) {
 		winner := tc.winner
 		t.Run(fmt.Sprintf("winner=%d/success=%t", winner, tc.success), func(t *testing.T) {
 			f, s, ticket, c, key := newRecoveryTest(t, 4)
+			var calls atomic.Int64
+			c.Contracts.RPC.SetObserver(func(eth.RPCObservation) { calls.Add(1) })
 			f.Finalized = false
 			recoveryWorker(t, s, c, key, RedemptionOptions{Timeout: 30 * time.Millisecond, MaxReplacements: 1})
 			tickRecovery(t, s, c, key)
@@ -214,6 +217,12 @@ func TestRedemptionReplacementAndFinality(t *testing.T) {
 				require.Error(t, RetryRedemption(t.Context(), s, c.Contracts, tx.Hash()))
 			}
 			require.Len(t, f.Transactions(), 2)
+			if tc.success {
+				s = reopenRecoveryStore(t, s)
+				before := calls.Load()
+				require.Empty(t, processRecovery(t, s, c, key))
+				require.Equal(t, before, calls.Load(), "a finalized replacement nonce needs no idle chain probe")
+			}
 		})
 	}
 }
@@ -891,7 +900,7 @@ func TestRejectedReplacementKeepsPredecessorReconcilable(t *testing.T) {
 	f.RejectNext = true
 	f.Mu.Unlock()
 	recoveryWorker(t, s, c, key, RedemptionOptions{Timeout: time.Hour, MaxReplacements: 1})
-	require.NotEmpty(t, s.recovery.resume(t.Context()))
+	require.NotEmpty(t, s.recovery.resume(t.Context(), nil))
 	require.Equal(t, "retryable", ticketPhase(t, s, ticket.Sig))
 	var phase string
 	require.NoError(t, s.db.QueryRow("SELECT phase FROM redemption_transactions WHERE hash=?", original.Hash().Hex()).Scan(&phase))
@@ -1002,8 +1011,15 @@ func TestCollateralWatermarkSurvivesSettlementAndRestart(t *testing.T) {
 	admit := func(snapshot eth.ChainSnapshot) error {
 		return store.StoreWinningTickets(t.Context(), ticket.PayerAddress, next.RecipientRandHash, new(big.Int).Set(ticket.FaceValue), []*pm.SignedTicket{next}, snapshot)
 	}
+	availableCollateral := func(snapshot eth.ChainSnapshot) (*big.Int, error) {
+		funds := pm.PayerFunds{Deposit: ticket.FaceValue, Reserve: ticket.FaceValue, Snapshot: snapshot}
+		return store.AvailableCollateral(t.Context(), ticket.PayerAddress, ticket.Recipient, funds)
+	}
+	available, err := availableCollateral(captured)
+	require.NoError(t, err)
+	require.Zero(t, available.Sign())
 	require.ErrorContains(t, store.finishTicket(t.Context(), ticket.Sig, "used", ""), "block evidence required")
-	_, err := store.db.Exec(`CREATE TRIGGER fail_settlement BEFORE UPDATE OF redeemed_at ON winning_tickets BEGIN SELECT RAISE(ABORT,'storage failure'); END`)
+	_, err = store.db.Exec(`CREATE TRIGGER fail_settlement BEFORE UPDATE OF redeemed_at ON winning_tickets BEGIN SELECT RAISE(ABORT,'storage failure'); END`)
 	require.NoError(t, err)
 	require.Error(t, store.finishTicket(t.Context(), ticket.Sig, "used", "", settled))
 	var floors, redeemed int
@@ -1023,6 +1039,13 @@ func TestCollateralWatermarkSurvivesSettlementAndRestart(t *testing.T) {
 	wrongFork := settled
 	wrongFork.BlockHash = common.HexToHash("0xbad")
 	require.ErrorIs(t, admit(wrongFork), pm.ErrPayerUnavailable)
+	_, err = availableCollateral(captured)
+	require.ErrorIs(t, err, eth.ErrObservationUnavailable)
+	_, err = availableCollateral(wrongFork)
+	require.ErrorIs(t, err, eth.ErrObservationUnavailable)
+	available, err = availableCollateral(settled)
+	require.NoError(t, err)
+	require.Equal(t, ticket.FaceValue, available)
 	require.ErrorContains(t, store.finishTicket(t.Context(), ticket.Sig, "used", "", wrongFork), "conflicting finalized")
 	require.NoError(t, admit(settled), "post-settlement collateral can cover the next winner")
 	require.Error(t, admit(settled), "durable settlement must retain signature replay protection")
