@@ -19,6 +19,10 @@ var ErrRedeemerIsOrchestrator = errors.New("redeemer wallet is registered or act
 // RedemptionSnapshot pins eligibility and expiry to one execution-chain block.
 // Block remains the protocol L1 clock, which is distinct on Arbitrum.
 func (c PaymentChain) RedemptionSnapshot(ctx context.Context, tag string) (ChainSnapshot, error) {
+	return c.redemptionSnapshot(ctx, tag, false)
+}
+
+func (c PaymentChain) redemptionSnapshot(ctx context.Context, tag string, withRoundTiming bool) (ChainSnapshot, error) {
 	if tag != "latest" && tag != "finalized" {
 		return ChainSnapshot{}, errors.New("invalid redemption block tag")
 	}
@@ -26,7 +30,7 @@ func (c PaymentChain) RedemptionSnapshot(ctx context.Context, tag string) (Chain
 	if err != nil {
 		return ChainSnapshot{}, err
 	}
-	return c.snapshotAt(ctx, header, false)
+	return c.snapshotAt(ctx, header, withRoundTiming)
 }
 
 // RedemptionAdmissionSnapshot preloads the eligible creation-round hashes at the same block as the deadline inputs.
@@ -51,11 +55,10 @@ func (c PaymentChain) RedemptionAdmissionSnapshot(ctx context.Context, previous 
 	incomplete := false
 	for round := snapshot.Round.Int64() - 1; lookupCtx.Err() == nil && snapshot.ValidTicketRound(round); round-- {
 		hash, err := c.RoundHashAt(lookupCtx, round, snapshot)
-		if err != nil {
-			incomplete = true
-			continue
+		incomplete = incomplete || err != nil
+		if err == nil {
+			snapshot.priorRoundHashes[round] = hash
 		}
-		snapshot.priorRoundHashes[round] = hash
 	}
 	if incomplete || lookupCtx.Err() != nil {
 		canonical, err := c.Contracts.RPC.matchesHeader(ctx, &miniHeader{Number: (*hexutil.Big)(snapshot.Number), Hash: snapshot.BlockHash})

@@ -104,24 +104,25 @@ func (c PaymentChain) FinalizedReceipt(ctx context.Context, hash ethcommon.Hash)
 type paymentContracts struct{ rounds, broker, bonding ethcommon.Address }
 
 type ChainSnapshot struct {
-	Block                  *big.Int // Protocol L1 block, including on Arbitrum.
-	Number                 *big.Int // Execution-chain height, distinct from the L1 clock.
-	BlockHash              ethcommon.Hash
-	Round                  *big.Int // Last initialized round.
-	RoundHash              ethcommon.Hash
-	TicketValidityPeriod   *big.Int // TicketBroker validity period at this block.
-	CurrentRound           *big.Int // Protocol round; may exceed the initialized Round.
+	Block                *big.Int // Protocol L1 block, including on Arbitrum.
+	Number               *big.Int // Execution-chain height, distinct from the L1 clock.
+	BlockHash            ethcommon.Hash
+	Round                *big.Int // Last initialized round.
+	RoundHash            ethcommon.Hash
+	TicketValidityPeriod *big.Int // TicketBroker validity period at this block.
+	CurrentRound         *big.Int // Protocol round; may exceed the initialized Round.
+	source               *Contracts
+	blockReference       map[string]any
+	addresses            paymentContracts
+	observer             *PaymentObserver
+	generation           uint64
+	observedAt           time.Time
+	blockTime            time.Time
+	recipientActive      bool
+	recipientErr         error
+
 	CurrentRoundStartBlock *big.Int // Protocol L1 block at the start of CurrentRound.
 	RoundLength            *big.Int // Protocol L1 blocks per round.
-	source                 *Contracts
-	blockReference         map[string]any
-	addresses              paymentContracts
-	observer               *PaymentObserver
-	generation             uint64
-	observedAt             time.Time
-	blockTime              time.Time
-	recipientActive        bool
-	recipientErr           error
 	priorRoundHashes       map[int64]ethcommon.Hash
 }
 
@@ -130,11 +131,7 @@ func (c PaymentChain) Snapshot(ctx context.Context) (ChainSnapshot, error) {
 		return c.Observer.Snapshot(ctx)
 	}
 	at := time.Now()
-	header, err := c.Contracts.RPC.header(ctx, "latest")
-	if err != nil {
-		return ChainSnapshot{}, err
-	}
-	snapshot, err := c.snapshotAt(ctx, header, true)
+	snapshot, err := c.redemptionSnapshot(ctx, "latest", true)
 	snapshot.observedAt = at
 	return snapshot, err
 }
@@ -145,15 +142,11 @@ func (c PaymentChain) snapshotHeader(header *miniHeader) ChainSnapshot {
 		clock = header.L1BlockNumber
 	}
 	// Bind every read to the canonical block, including Controller resolution.
-	snapshot := ChainSnapshot{
+	return ChainSnapshot{
 		source: c.Contracts, Block: new(big.Int).Set((*big.Int)(clock)),
 		Number: new(big.Int).Set((*big.Int)(header.Number)), BlockHash: header.Hash,
 		blockReference: map[string]any{"blockHash": header.Hash.Hex(), "requireCanonical": true},
 	}
-	if header.Timestamp != nil {
-		snapshot.blockTime = time.Unix(int64(*header.Timestamp), 0)
-	}
-	return snapshot
 }
 
 type paymentContractAddress struct {
@@ -194,11 +187,9 @@ func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader, withRo
 		return ChainSnapshot{}, err
 	}
 	if withRoundTiming {
-		if err := c.Contracts.readSnapshot(ctx, ref, snapshot.roundTimingReads(snapshot.addresses.rounds)...); err != nil {
+		err := c.Contracts.readSnapshot(ctx, ref, snapshot.roundTimingReads(snapshot.addresses.rounds)...)
+		if err != nil || !snapshot.validRoundTiming() {
 			return ChainSnapshot{}, errors.Join(ErrObservationUnavailable, err)
-		}
-		if !snapshot.validRoundTiming() {
-			return ChainSnapshot{}, ErrObservationUnavailable
 		}
 	}
 	return snapshot, nil
@@ -239,11 +230,9 @@ func (s ChainSnapshot) TicketRedemptionDeadline(creationRound int64) *big.Int {
 		s.TicketValidityPeriod.Sign() <= 0 || !s.validRoundTiming() {
 		return nil
 	}
-	remainingRounds := big.NewInt(creationRound)
-	remainingRounds.Add(remainingRounds, s.TicketValidityPeriod)
-	remainingRounds.Sub(remainingRounds, s.CurrentRound)
-	deadline := remainingRounds.Mul(remainingRounds, s.RoundLength)
-	deadline.Add(deadline, s.CurrentRoundStartBlock)
+	deadline := big.NewInt(creationRound)
+	deadline.Add(deadline, s.TicketValidityPeriod).Sub(deadline, s.CurrentRound)
+	deadline.Mul(deadline, s.RoundLength).Add(deadline, s.CurrentRoundStartBlock)
 	if deadline.BitLen() > 256 {
 		return nil
 	}

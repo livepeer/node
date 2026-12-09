@@ -14,8 +14,7 @@ import (
 // Ported from go-livepeer/pm/recipient.go at bd645a09266833fb859053445d9ac85846330756.
 // Originally by Yondon Fu, with parameter authentication by Nico Vergauwen:
 // 3159761196f5cafca93cdd6b6b40bead5e4ce80c and 5933bc2cfd57a54799d355aa7c78aa1094074c42.
-// Each field has a fixed width except the manifest at the end. Issuance and
-// receipt validate the integer bounds before deriving the private lottery value.
+// The HMAC encodes fixed-width fields followed by the manifest.
 func (e *PaymentEngine) recipientRand(manifest string, payer ethcommon.Address, params pm.TicketParams, price wire.PriceInfo) *big.Int {
 	h := hmac.New(sha256.New, e.secret[:])
 	msg := append([]byte("livepeer/node/payment-recipient/v1"), payer[:]...)

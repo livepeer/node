@@ -278,18 +278,14 @@ func (s *RedeemerDB) checkTicketLifetime(t *pm.SignedTicket) error {
 		return errInvalidTicketLifetime
 	}
 	deadline := snapshot.TicketRedemptionDeadline(t.CreationRound)
-	if deadline == nil {
-		return eth.ErrObservationUnavailable
-	}
-	if t.ParamsExpirationBlock.Cmp(deadline) >= 0 {
-		return errInvalidTicketLifetime
-	}
 	hash, ok := snapshot.TicketRoundHash(t.CreationRound)
-	if !ok {
+	switch {
+	case deadline == nil:
 		return eth.ErrObservationUnavailable
-	}
-	if hash == (common.Hash{}) || hash != t.CreationRoundBlockHash {
+	case t.ParamsExpirationBlock.Cmp(deadline) >= 0, ok && (hash == (common.Hash{}) || hash != t.CreationRoundBlockHash):
 		return errInvalidTicketLifetime
+	case !ok:
+		return eth.ErrObservationUnavailable
 	}
 	return nil
 }

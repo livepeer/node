@@ -246,16 +246,21 @@ func TestStandaloneQueueReleasesCapacityForInvalidTickets(t *testing.T) {
 			}
 			signTicket(t, ticket, key)
 			require.NoError(t, s.StoreWinningTicket(ticket))
+			var dest Destination = destinationFunc(func(context.Context, *pm.SignedTicket) error {
+				return errors.New("ticket is ineligible for submission")
+			})
 			if tc.phase == "prepared" {
-				prepared, err := chain.PrepareRedemption(t.Context(), recoveryKey(t), big.NewInt(1), redeemTicket(ticket))
+				key := recoveryKey(t)
+				prepared, err := chain.PrepareRedemption(t.Context(), key, big.NewInt(1), redeemTicket(ticket))
 				require.NoError(t, err)
 				require.NoError(t, s.RecordPrepared(t.Context(), ticket, prepared))
+				dest, err = NewChainDestination(t.Context(), s, chain, key, big.NewInt(1), RedemptionOptions{Timeout: time.Hour})
+				require.NoError(t, err)
 			}
-			worker, err := NewWorker(s, chain, destinationFunc(func(context.Context, *pm.SignedTicket) error {
-				return errors.New("ticket is ineligible for submission")
-			}))
+			worker, err := NewWorker(s, chain, dest)
 			require.NoError(t, err)
 			require.Empty(t, worker.Process(t.Context()))
+			require.Empty(t, f.Transactions(), "a finalized mismatch must stop recovery from broadcasting")
 			available, err := s.CapacityAvailable(t.Context(), ticket.Recipient)
 			require.NoError(t, err)
 			require.Equal(t, tc.phase != "held", available)
@@ -281,6 +286,7 @@ func TestStandaloneWorkerRetriesFinalizedRoundHashNextPass(t *testing.T) {
 		}
 	})
 	s, _ := boundStore(t, "redeemer", "chain", DefaultLimits)
+	redeemerKey := recoveryKey(t)
 	for i, round := range []int64{2, 2, 3} {
 		ticket, key := winningTicket(t, int64(i+1))
 		ticket.CreationRound = round
@@ -288,17 +294,27 @@ func TestStandaloneWorkerRetriesFinalizedRoundHashNextPass(t *testing.T) {
 		ticket.ParamsExpirationBlock = big.NewInt(200)
 		signTicket(t, ticket, key)
 		require.NoError(t, s.StoreWinningTicket(ticket))
+		if i < 2 {
+			prepared, err := chain.PrepareRedemption(t.Context(), redeemerKey, big.NewInt(1), redeemTicket(ticket))
+			require.NoError(t, err)
+			require.NoError(t, s.RecordPrepared(t.Context(), ticket, prepared))
+			if i == 0 {
+				require.NoError(t, broadcastRedemption(t.Context(), s, chain.Contracts, ticket.Sig, prepared))
+			}
+		}
 	}
-	worker, err := NewWorker(s, chain, destinationFunc(func(context.Context, *pm.SignedTicket) error {
-		return errors.New("unexpected submission")
-	}))
-	require.NoError(t, err)
+	worker := recoveryWorker(t, s, chain, redeemerKey)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	failures := worker.Process(ctx)
 	require.Len(t, failures, 1)
 	require.ErrorIs(t, failures[0], context.DeadlineExceeded)
-	require.EqualValues(t, 3, hashReads.Load(), "two snapshots and one lookup for both prior-round tickets")
+	require.EqualValues(t, 3, hashReads.Load(), "two snapshots and one prior-round lookup shared by recovery and settlement")
+	require.Len(t, f.Transactions(), 1, "recovery must wait for the round hash before sending")
+	s.recovery.mu.Lock()
+	tracking := len(s.recovery.tracking)
+	s.recovery.mu.Unlock()
+	require.Zero(t, tracking, "recovery must also wait before restarting replacement tracking")
 	var invalid int
 	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM ticket_state WHERE settlement='invalid'").Scan(&invalid))
 	require.Equal(t, 1, invalid, "the current-round ticket can settle during the stalled lookup's pass")
@@ -306,10 +322,11 @@ func TestStandaloneWorkerRetriesFinalizedRoundHashNextPass(t *testing.T) {
 	f.Mu.Lock()
 	f.UnavailableRoundHash = 0
 	f.Mu.Unlock()
-	_, err = s.db.Exec("UPDATE ticket_state SET next_attempt=0 WHERE settled=0")
+	_, err := s.db.Exec("UPDATE ticket_state SET next_attempt=0 WHERE settled=0")
 	require.NoError(t, err)
 	require.Empty(t, worker.Process(t.Context()))
 	require.EqualValues(t, 6, hashReads.Load(), "the next pass shares a fresh lookup")
+	require.Len(t, f.Transactions(), 1, "the recovered round hash proves a mismatch")
 	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM ticket_state WHERE settlement='invalid'").Scan(&invalid))
 	require.Equal(t, 3, invalid)
 }
