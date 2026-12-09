@@ -15,6 +15,7 @@ import (
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/internal/observability"
 	"github.com/livepeer/node/pm"
 	"github.com/livepeer/node/pm/wire"
@@ -299,7 +300,17 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 
 	expiration := params.ExpirationParams
 	deadline := snapshot.TicketRedemptionDeadline(expiration.CreationRound)
-	if deadline == nil || (snapshot.Round.Int64() == expiration.CreationRound && snapshot.RoundHash != expiration.CreationRoundBlockHash) {
+	roundHash, known := snapshot.TicketRoundHash(expiration.CreationRound)
+	if reader, ok := e.chain.(interface {
+		RoundHashAt(context.Context, int64, pm.ChainSnapshot) (ethcommon.Hash, error)
+	}); deadline != nil && !known && ok {
+		roundHash, err = reader.RoundHashAt(ctx, expiration.CreationRound, snapshot)
+		known = err == nil
+	}
+	if deadline != nil && !known {
+		return ethcommon.Address{}, nil, paymentObservation{errors.Join(eth.ErrObservationUnavailable, err), "error"}
+	}
+	if deadline == nil || roundHash != expiration.CreationRoundBlockHash {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	if err := pm.ValidatePayerFunds(funds); err != nil {

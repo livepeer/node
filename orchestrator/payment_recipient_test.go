@@ -56,6 +56,7 @@ type recipientTestChain struct {
 	active                 bool
 	snapshotErr, activeErr error
 	funds                  func(context.Context, pm.PayerFunds) (pm.PayerFunds, error)
+	priorRoundHash         func(int64) (ethcommon.Hash, error)
 	onActiveCheck          func()
 }
 
@@ -68,6 +69,12 @@ func (c *recipientTestChain) IsActiveAt(context.Context, ethcommon.Address, pm.C
 		c.onActiveCheck()
 	}
 	return c.active, c.activeErr
+}
+func (c *recipientTestChain) RoundHashAt(_ context.Context, round int64, _ pm.ChainSnapshot) (ethcommon.Hash, error) {
+	if c.priorRoundHash != nil {
+		return c.priorRoundHash(round)
+	}
+	return ethcommon.BigToHash(big.NewInt(round)), nil
 }
 func (c *recipientTestChain) PayerFunds(ctx context.Context, _, _ ethcommon.Address) (pm.PayerFunds, error) {
 	snapshot, err := c.Snapshot(ctx)
@@ -367,6 +374,26 @@ func TestRecipientRechecksObservationsAfterPayerFunds(t *testing.T) {
 			requireNoRecipientCredit(t, e, crypto.PubkeyToAddress(key.PublicKey))
 		})
 	}
+}
+
+func TestReceiptRequiresCanonicalPriorRoundHash(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	info := issueRecipientParams(t, e, key)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	chain.block, chain.round = 51, 6
+	chain.priorRoundHash = func(round int64) (ethcommon.Hash, error) {
+		require.EqualValues(t, 5, round)
+		return ethcommon.HexToHash("0x8"), nil
+	}
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment)
+	requireNoRecipientCredit(t, e, payer)
+	chain.priorRoundHash = func(int64) (ethcommon.Hash, error) {
+		return ethcommon.Hash{}, eth.ErrObservationUnavailable
+	}
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), eth.ErrObservationUnavailable)
+	requireNoRecipientCredit(t, e, payer)
+	chain.priorRoundHash = nil
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
 }
 
 func TestFailedAdaptiveRefreshObservesExpiry(t *testing.T) {
