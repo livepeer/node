@@ -270,6 +270,50 @@ func TestStandaloneQueueReleasesCapacityForInvalidTickets(t *testing.T) {
 	}
 }
 
+func TestStandaloneWorkerRetriesFinalizedRoundHashNextPass(t *testing.T) {
+	f := newRecoveryRPC(t)
+	f.Round, f.UnavailableRoundHash, f.WaitForRoundHash = 3, 2, true
+	chain := f.Chain(t)
+	var hashReads atomic.Int64
+	chain.Contracts.RPC.SetObserver(func(o eth.RPCObservation) {
+		if o.Function == "blockHashForRound" {
+			hashReads.Add(1)
+		}
+	})
+	s, _ := boundStore(t, "redeemer", "chain", DefaultLimits)
+	for i, round := range []int64{2, 2, 3} {
+		ticket, key := winningTicket(t, int64(i+1))
+		ticket.CreationRound = round
+		ticket.CreationRoundBlockHash = common.HexToHash("0x2")
+		ticket.ParamsExpirationBlock = big.NewInt(200)
+		signTicket(t, ticket, key)
+		require.NoError(t, s.StoreWinningTicket(ticket))
+	}
+	worker, err := NewWorker(s, chain, destinationFunc(func(context.Context, *pm.SignedTicket) error {
+		return errors.New("unexpected submission")
+	}))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	failures := worker.Process(ctx)
+	require.Len(t, failures, 1)
+	require.ErrorIs(t, failures[0], context.DeadlineExceeded)
+	require.EqualValues(t, 3, hashReads.Load(), "two snapshots and one lookup for both prior-round tickets")
+	var invalid int
+	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM ticket_state WHERE settlement='invalid'").Scan(&invalid))
+	require.Equal(t, 1, invalid, "the current-round ticket can settle during the stalled lookup's pass")
+
+	f.Mu.Lock()
+	f.UnavailableRoundHash = 0
+	f.Mu.Unlock()
+	_, err = s.db.Exec("UPDATE ticket_state SET next_attempt=0 WHERE settled=0")
+	require.NoError(t, err)
+	require.Empty(t, worker.Process(t.Context()))
+	require.EqualValues(t, 6, hashReads.Load(), "the next pass shares a fresh lookup")
+	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM ticket_state WHERE settlement='invalid'").Scan(&invalid))
+	require.Equal(t, 3, invalid)
+}
+
 func TestStandaloneCostAndWalletPoliciesCoverSavedBytes(t *testing.T) {
 	f := newRecoveryRPC(t)
 	chain := f.Chain(t)

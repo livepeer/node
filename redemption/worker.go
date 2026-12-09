@@ -92,8 +92,12 @@ func (w *Worker) Process(ctx context.Context) []error {
 		active bool
 		err    error
 	}
+	type roundHash struct {
+		hash common.Hash
+		err  error
+	}
 	recipients := map[common.Address]activity{}
-	finalizedRoundHashes := map[int64]common.Hash{}
+	finalizedRoundHashes := map[int64]roundHash{}
 	for _, item := range page {
 		if ctx.Err() != nil {
 			return append(failures, ctx.Err())
@@ -117,10 +121,17 @@ func (w *Worker) Process(ctx context.Context) []error {
 			} else if finalized.TicketExpired(t.CreationRound) {
 				phase = "expired"
 			} else if standalone && finalized.ValidTicketRound(t.CreationRound) {
-				invalid, err := w.invalidRoundHash(ctx, t, finalized, finalizedRoundHashes)
-				if err != nil {
-					failures = append(failures, err)
-				} else if invalid {
+				result, cached := finalizedRoundHashes[t.CreationRound]
+				if !cached {
+					lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
+					result.hash, result.err = w.chain.RoundHashAt(lookup, t.CreationRound, finalized)
+					cancel()
+					finalizedRoundHashes[t.CreationRound] = result
+					if result.err != nil {
+						failures = append(failures, result.err)
+					}
+				}
+				if result.err == nil && (result.hash == (common.Hash{}) || result.hash != t.CreationRoundBlockHash) {
 					phase = "invalid"
 				}
 			}
@@ -214,19 +225,6 @@ func (w *Worker) Process(ctx context.Context) []error {
 		cancel()
 	}
 	return failures
-}
-
-func (w *Worker) invalidRoundHash(ctx context.Context, t *pm.SignedTicket, finalized eth.ChainSnapshot, hashes map[int64]common.Hash) (bool, error) {
-	hash, ok := hashes[t.CreationRound]
-	if !ok {
-		var err error
-		hash, err = w.chain.RoundHashAt(ctx, t.CreationRound, finalized)
-		if err != nil {
-			return false, err
-		}
-		hashes[t.CreationRound] = hash
-	}
-	return hash == (common.Hash{}) || hash != t.CreationRoundBlockHash, nil
 }
 
 func (w *Worker) hold(ctx context.Context, item queuedTicket) {
