@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -16,6 +17,15 @@ var ErrRedeemerIsOrchestrator = errors.New("redeemer wallet is registered or act
 // RedemptionSnapshot pins eligibility and expiry to one execution-chain block.
 // Block remains the protocol L1 clock, which is distinct on Arbitrum.
 func (c PaymentChain) RedemptionSnapshot(ctx context.Context, tag string) (ChainSnapshot, error) {
+	return c.redemptionSnapshot(ctx, tag, false)
+}
+
+// RedemptionSchedule includes the round timing needed for ticket deadlines.
+func (c PaymentChain) RedemptionSchedule(ctx context.Context, tag string) (ChainSnapshot, error) {
+	return c.redemptionSnapshot(ctx, tag, true)
+}
+
+func (c PaymentChain) redemptionSnapshot(ctx context.Context, tag string, withRoundTiming bool) (ChainSnapshot, error) {
 	if tag != "latest" && tag != "finalized" {
 		return ChainSnapshot{}, errors.New("invalid redemption block tag")
 	}
@@ -23,8 +33,11 @@ func (c PaymentChain) RedemptionSnapshot(ctx context.Context, tag string) (Chain
 	if err != nil {
 		return ChainSnapshot{}, err
 	}
-	return c.snapshotAt(ctx, header, false)
+	return c.snapshotAt(ctx, header, withRoundTiming)
 }
+
+// BlockTime is the timestamp of the pinned execution block.
+func (s ChainSnapshot) BlockTime() time.Time { return s.blockTime }
 
 func (s ChainSnapshot) TicketExpired(creation int64) bool {
 	return s.CurrentRound != nil && s.TicketValidityPeriod != nil && new(big.Int).Add(big.NewInt(creation), s.TicketValidityPeriod).Cmp(s.CurrentRound) <= 0

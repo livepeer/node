@@ -144,11 +144,15 @@ func (c PaymentChain) snapshotHeader(header *miniHeader) ChainSnapshot {
 		clock = header.L1BlockNumber
 	}
 	// Bind every read to the canonical block, including Controller resolution.
-	return ChainSnapshot{
+	snapshot := ChainSnapshot{
 		source: c.Contracts, Block: new(big.Int).Set((*big.Int)(clock)),
 		Number: new(big.Int).Set((*big.Int)(header.Number)), BlockHash: header.Hash,
 		blockReference: map[string]any{"blockHash": header.Hash.Hex(), "requireCanonical": true},
 	}
+	if header.Timestamp != nil {
+		snapshot.blockTime = time.Unix(int64(*header.Timestamp), 0)
+	}
+	return snapshot
 }
 
 type paymentContractAddress struct {
