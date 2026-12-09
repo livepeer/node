@@ -121,7 +121,7 @@ func TestHTTPAdmissionIdentityCapacityAndScope(t *testing.T) {
 }
 
 func TestHTTPAdmissionChecksLifetimeBeforeAllocatingCapacity(t *testing.T) {
-	s, b := boundStore(t, "redeemer", "chain", Limits{Pending: 1, PerRecipient: 1})
+	s, b := boundStore(t, "redeemer", "chain", Limits{Pending: 2, PerRecipient: 2})
 	handler := Handler(s)
 	ticket, key := winningTicket(t, 1)
 	submit := func() int {
@@ -141,10 +141,40 @@ func TestHTTPAdmissionChecksLifetimeBeforeAllocatingCapacity(t *testing.T) {
 	ticket.ParamsExpirationBlock = big.NewInt(330)
 	signTicket(t, ticket, key)
 	require.Equal(t, http.StatusBadRequest, submit())
-	available, err := s.CapacityAvailable(t.Context(), ticket.Recipient)
-	require.NoError(t, err)
-	require.True(t, available)
 	ticket.ParamsExpirationBlock = big.NewInt(10)
+	f := newRecoveryRPC(t)
+	f.Round, f.UnavailableRoundHash = 2, 1
+	chain := f.Chain(t)
+	f.Block, f.BlockTime = 10, 1 // The fixture's canonical block ten has timestamp zero.
+	_, err := chain.RedemptionAdmissionSnapshot(t.Context(), eth.ChainSnapshot{})
+	require.ErrorIs(t, err, eth.ErrObservationUnavailable)
+	f.Mu.Lock()
+	f.Block, f.BlockTime, f.WaitForRoundHash = 100, 0, true
+	f.Mu.Unlock()
+	snapshotCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	snapshot, err := chain.RedemptionAdmissionSnapshot(snapshotCtx, eth.ChainSnapshot{})
+	require.NoError(t, err)
+	s.Configure(nil, nil, func() (eth.ChainSnapshot, bool) { return snapshot, true })
+	require.Equal(t, http.StatusServiceUnavailable, submit(), "the previous round hash is required")
+	ticket.CreationRound = 2
+	signTicket(t, ticket, key)
+	require.Equal(t, http.StatusAccepted, submit(), "the current round is available even if a prior lookup stalls")
+	f.Mu.Lock()
+	f.UnavailableRoundHash = 0
+	f.Mu.Unlock()
+	observed := snapshot.ObservedAt()
+	snapshot, err = chain.RedemptionAdmissionSnapshot(t.Context(), snapshot)
+	require.NoError(t, err)
+	require.Equal(t, observed, snapshot.ObservedAt(), "recovering a missing hash does not refresh snapshot age")
+	ticket.CreationRound, ticket.CreationRoundBlockHash = 1, common.HexToHash("0x2")
+	signTicket(t, ticket, key)
+	require.Equal(t, http.StatusBadRequest, submit(), "a previous-round ticket must match the canonical hash")
+	count, err := s.WinningTicketCount(ticket.PayerAddress)
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "only the accepted current-round ticket reserved capacity")
+	ticket.CreationRoundBlockHash = common.HexToHash("0x1")
+	signTicket(t, ticket, key)
 	require.Equal(t, http.StatusAccepted, submit(), "a mature ticket can still be redeemed")
 	s.Configure(nil, nil, nil)
 	require.Equal(t, http.StatusAccepted, submit(), "a durable duplicate needs no new queue slot")

@@ -122,6 +122,7 @@ type ChainSnapshot struct {
 	blockTime              time.Time
 	recipientActive        bool
 	recipientErr           error
+	priorRoundHashes       map[int64]ethcommon.Hash
 }
 
 func (c PaymentChain) Snapshot(ctx context.Context) (ChainSnapshot, error) {

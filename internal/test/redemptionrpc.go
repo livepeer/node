@@ -25,9 +25,11 @@ type RedemptionRPC struct {
 	Registered, WalletActive                bool
 	RegisteredAccount                       common.Address
 	Validity, FinalizedRound                int64
-	RoundLength, FinalizedRoundLength       int64
+	RoundLength                             int64
 	BlockTime                               uint64
 	SnapshotError, ReceiptMissingStatus     bool
+	UnavailableRoundHash                    int64
+	WaitForRoundHash                        bool
 	Block, Round                            int64
 	Inactive, ActiveError                   bool
 	ActiveRecipient                         common.Address
@@ -107,11 +109,15 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 			result = fmt.Sprintf("0x%064x", 0)
 		}
 		if selector("roundLength()") {
-			length := f.RoundLength
-			if finalized && f.FinalizedRoundLength > 0 {
-				length = f.FinalizedRoundLength
+			result = fmt.Sprintf("0x%064x", f.RoundLength)
+		}
+		if f.UnavailableRoundHash != 0 && selector("blockHashForRound(uint256)") && strings.HasSuffix(call.Input, fmt.Sprintf("%064x", f.UnavailableRoundHash)) {
+			if f.WaitForRoundHash {
+				f.Mu.Unlock()
+				<-r.Context().Done()
+				return
 			}
-			result = fmt.Sprintf("0x%064x", length)
+			failure = "round hash unavailable"
 		}
 		if selector("isActiveTranscoder(address)") {
 			f.ActiveRecipient = common.HexToAddress(call.Input[len(call.Input)-40:])

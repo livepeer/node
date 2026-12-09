@@ -224,56 +224,47 @@ func TestBoundQueueFairnessLiabilityAndFinalizedExpiry(t *testing.T) {
 
 func TestStandaloneQueueReleasesCapacityForInvalidTickets(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		round        int64
-		expiry       int64
-		roundHash    common.Hash
-		held         bool
-		olderEnqueue bool
-		newSchedule  bool
+		name, phase   string
+		round, expiry int64
+		badHash       bool
 	}{
-		{name: "expiry at deadline", round: 1, expiry: 330},
-		{name: "finalized round hash mismatch", round: 1, expiry: 10, roundHash: common.HexToHash("0x2")},
-		{name: "future round contradicted after enqueue", round: 2, expiry: 150, olderEnqueue: true},
-		{name: "future round awaiting evidence", round: 2, expiry: 150, held: true},
-		{name: "before parameter expiry", round: 1, expiry: 105, held: true},
-		{name: "newer schedule allows expiry", round: 1, expiry: 330, held: true, newSchedule: true},
+		{name: "schedule may extend deadline", phase: "held", round: 1, expiry: 330},
+		{name: "future round awaiting evidence", phase: "held", round: 2, expiry: 150},
+		{name: "before parameter expiry", phase: "held", round: 1, expiry: 105},
+		{name: "finalized round hash mismatch", phase: "invalid", round: 1, expiry: 10, badHash: true},
+		{name: "finalized mismatch preserves pending transaction", phase: "prepared", round: 1, expiry: 10, badHash: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRecoveryRPC(t)
-			f.Mu.Lock()
-			f.RoundLength, f.BlockTime = 110, uint64(time.Now().Unix())
-			if tc.newSchedule {
-				f.Finalized, f.FinalizedRoundLength, f.RoundLength = false, 110, 150
-			}
-			f.Mu.Unlock()
+			f.RoundLength, f.BlockTime = 110, uint64(time.Now().Add(time.Minute).Unix())
+			chain := f.Chain(t)
 			s, _ := boundStore(t, "redeemer", "chain", Limits{Pending: 1, PerRecipient: 1})
 			ticket, key := winningTicket(t, 1)
 			ticket.CreationRound, ticket.ParamsExpirationBlock = tc.round, big.NewInt(tc.expiry)
-			if tc.roundHash != (common.Hash{}) {
-				ticket.CreationRoundBlockHash = tc.roundHash
+			if tc.badHash {
+				ticket.CreationRoundBlockHash = common.HexToHash("0x2")
 			}
 			signTicket(t, ticket, key)
 			require.NoError(t, s.StoreWinningTicket(ticket))
-			if tc.olderEnqueue {
-				_, err := s.db.Exec("UPDATE winning_tickets SET enqueued_at=?", time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano))
+			if tc.phase == "prepared" {
+				prepared, err := chain.PrepareRedemption(t.Context(), recoveryKey(t), big.NewInt(1), redeemTicket(ticket))
 				require.NoError(t, err)
+				require.NoError(t, s.RecordPrepared(t.Context(), ticket, prepared))
 			}
-			worker, err := NewWorker(s, f.Chain(t), destinationFunc(func(context.Context, *pm.SignedTicket) error {
+			worker, err := NewWorker(s, chain, destinationFunc(func(context.Context, *pm.SignedTicket) error {
 				return errors.New("ticket is ineligible for submission")
 			}))
 			require.NoError(t, err)
 			require.Empty(t, worker.Process(t.Context()))
 			available, err := s.CapacityAvailable(t.Context(), ticket.Recipient)
 			require.NoError(t, err)
-			require.Equal(t, !tc.held, available)
+			require.Equal(t, tc.phase != "held", available)
 			states, err := s.Redemptions()
 			require.NoError(t, err)
 			require.Len(t, states, 1)
-			if tc.held {
-				require.Equal(t, "held", states[0].Phase)
-			} else {
-				require.Equal(t, "invalid", states[0].Phase)
+			require.Equal(t, tc.phase, states[0].Phase)
+			if tc.phase == "prepared" {
+				require.Equal(t, "invalid", ticketPhase(t, s, ticket.Sig))
 			}
 		})
 	}

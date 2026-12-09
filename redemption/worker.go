@@ -80,15 +80,11 @@ func (w *Worker) Process(ctx context.Context) []error {
 		return failures
 	}
 	standalone := s.binding.Role == "redeemer"
-	snapshot := w.chain.RedemptionSnapshot
-	if standalone {
-		snapshot = w.chain.RedemptionSchedule
-	}
-	latest, err := snapshot(ctx, "latest")
+	latest, err := w.chain.RedemptionSnapshot(ctx, "latest")
 	if err != nil {
 		return append(failures, err)
 	}
-	finalized, finalErr := snapshot(ctx, "finalized")
+	finalized, finalErr := w.chain.RedemptionSnapshot(ctx, "finalized")
 	if finalErr != nil {
 		failures = append(failures, finalErr)
 	}
@@ -120,13 +116,11 @@ func (w *Worker) Process(ctx context.Context) []error {
 				phase = "used"
 			} else if finalized.TicketExpired(t.CreationRound) {
 				phase = "expired"
-			} else if standalone {
-				invalid, err := w.invalidQueuedTicket(ctx, item, latest, finalized, finalizedRoundHashes)
+			} else if standalone && finalized.ValidTicketRound(t.CreationRound) {
+				invalid, err := w.invalidRoundHash(ctx, t, finalized, finalizedRoundHashes)
 				if err != nil {
 					failures = append(failures, err)
-					continue
-				}
-				if invalid {
+				} else if invalid {
 					phase = "invalid"
 				}
 			}
@@ -222,23 +216,7 @@ func (w *Worker) Process(ctx context.Context) []error {
 	return failures
 }
 
-func (w *Worker) invalidQueuedTicket(ctx context.Context, item queuedTicket, latest, finalized eth.ChainSnapshot, hashes map[int64]common.Hash) (bool, error) {
-	t := item.ticket
-	creation := big.NewInt(t.CreationRound)
-	if creation.Cmp(latest.CurrentRound) > 0 && creation.Cmp(finalized.CurrentRound) > 0 {
-		// Finality has passed the enqueue time and the claimed round is still in the future.
-		enqueued, err := time.Parse(time.RFC3339Nano, item.enqueued)
-		return err == nil && finalized.BlockTime().After(enqueued), nil
-	}
-	if !finalized.ValidTicketRound(t.CreationRound) {
-		return false, nil
-	}
-	if finalDeadline := finalized.TicketRedemptionDeadline(t.CreationRound); finalDeadline != nil && t.ParamsExpirationBlock.Cmp(finalDeadline) >= 0 {
-		// A more recent schedule may still leave time to redeem.
-		if latestDeadline := latest.TicketRedemptionDeadline(t.CreationRound); latestDeadline != nil && t.ParamsExpirationBlock.Cmp(latestDeadline) >= 0 {
-			return true, nil
-		}
-	}
+func (w *Worker) invalidRoundHash(ctx context.Context, t *pm.SignedTicket, finalized eth.ChainSnapshot, hashes map[int64]common.Hash) (bool, error) {
 	hash, ok := hashes[t.CreationRound]
 	if !ok {
 		var err error

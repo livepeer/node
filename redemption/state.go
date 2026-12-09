@@ -281,8 +281,14 @@ func (s *RedeemerDB) checkTicketLifetime(t *pm.SignedTicket) error {
 	if deadline == nil {
 		return eth.ErrObservationUnavailable
 	}
-	if t.ParamsExpirationBlock.Cmp(deadline) >= 0 ||
-		(t.CreationRound == snapshot.Round.Int64() && t.CreationRoundBlockHash != snapshot.RoundHash) {
+	if t.ParamsExpirationBlock.Cmp(deadline) >= 0 {
+		return errInvalidTicketLifetime
+	}
+	hash, ok := snapshot.TicketRoundHash(t.CreationRound)
+	if !ok {
+		return eth.ErrObservationUnavailable
+	}
+	if hash == (common.Hash{}) || hash != t.CreationRoundBlockHash {
 		return errInvalidTicketLifetime
 	}
 	return nil
@@ -318,22 +324,22 @@ type queuedTicket struct {
 	ticket   *pm.SignedTicket
 	delivery string
 	failures int
-	enqueued string
 }
 
 func (s *RedeemerDB) page(ctx context.Context, limit int) ([]queuedTicket, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH candidates AS (
  SELECT w.seq,t.hash,t.visited,ROW_NUMBER() OVER (PARTITION BY w.payer_address,w.recipient ORDER BY t.visited,w.seq) AS position
  FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE t.settled=0 AND t.next_attempt<=?
- ) SELECT `+qualifiedTicketColumns()+`,t.delivery,t.failures,COALESCE(w.enqueued_at,'') FROM candidates c JOIN winning_tickets w ON w.seq=c.seq JOIN ticket_state t ON t.hash=c.hash ORDER BY c.position,c.visited,c.seq LIMIT ?`, time.Now().UnixMilli(), limit)
+ ) SELECT `+qualifiedTicketColumns()+`,t.delivery,t.failures FROM candidates c JOIN winning_tickets w ON w.seq=c.seq JOIN ticket_state t ON t.hash=c.hash ORDER BY c.position,c.visited,c.seq LIMIT ?`, time.Now().UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}
 	var out []queuedTicket
 	for rows.Next() {
-		var item queuedTicket
+		var d string
+		var failures int
 		var fields ticketFields
-		args := append(fields.destinations(), &item.delivery, &item.failures, &item.enqueued)
+		args := append(fields.destinations(), &d, &failures)
 		if err = rows.Scan(args...); err != nil {
 			rows.Close()
 			return nil, err
@@ -343,8 +349,7 @@ func (s *RedeemerDB) page(ctx context.Context, limit int) ([]queuedTicket, error
 			rows.Close()
 			return nil, e
 		}
-		item.ticket = t
-		out = append(out, item)
+		out = append(out, queuedTicket{t, d, failures})
 	}
 	err = rows.Err()
 	rows.Close()
