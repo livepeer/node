@@ -17,6 +17,8 @@ import (
 
 var ErrCapacity = errors.New("winning-ticket queue capacity exhausted")
 var ErrConflict = errors.New("ticket scheduling metadata conflicts with stored ticket")
+var errInvalidWinningTicket = errors.New("invalid winning ticket")
+var errInvalidTicketLifetime = errors.New("invalid ticket lifetime")
 
 type Limits struct{ Pending, PerRecipient int }
 
@@ -232,11 +234,10 @@ func (s *RedeemerDB) capacity(ctx context.Context, tx *sql.Tx, recipient common.
 	return nil
 }
 
-// Admit is the untrusted HTTP boundary. Validation also precedes deduplication:
-// another signature for the same hash can have a different winning outcome.
+// Admit validates the winning proof and checks lifetime before reserving a new slot.
 func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	if err := ValidateTicket(t); err != nil {
-		return err
+		return errors.Join(errInvalidWinningTicket, err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -253,6 +254,9 @@ func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if err := s.checkTicketLifetime(t); err != nil {
+		return err
+	}
 	if err = s.capacity(ctx, tx, t.Recipient, 1); err != nil {
 		return err
 	}
@@ -260,6 +264,28 @@ func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *RedeemerDB) checkTicketLifetime(t *pm.SignedTicket) error {
+	if s.snapshot == nil {
+		return eth.ErrObservationUnavailable
+	}
+	snapshot, ok := s.snapshot()
+	if !ok || snapshot.Validate() != nil {
+		return eth.ErrObservationUnavailable
+	}
+	if !snapshot.ValidTicketRound(t.CreationRound) {
+		return errInvalidTicketLifetime
+	}
+	deadline := snapshot.TicketRedemptionDeadline(t.CreationRound)
+	if deadline == nil {
+		return eth.ErrObservationUnavailable
+	}
+	if t.ParamsExpirationBlock.Cmp(deadline) >= 0 ||
+		(t.CreationRound == snapshot.Round.Int64() && t.CreationRoundBlockHash != snapshot.RoundHash) {
+		return errInvalidTicketLifetime
+	}
+	return nil
 }
 
 func ValidateTicket(t *pm.SignedTicket) error {
@@ -292,22 +318,22 @@ type queuedTicket struct {
 	ticket   *pm.SignedTicket
 	delivery string
 	failures int
+	enqueued string
 }
 
 func (s *RedeemerDB) page(ctx context.Context, limit int) ([]queuedTicket, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH candidates AS (
  SELECT w.seq,t.hash,t.visited,ROW_NUMBER() OVER (PARTITION BY w.payer_address,w.recipient ORDER BY t.visited,w.seq) AS position
  FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE t.settled=0 AND t.next_attempt<=?
- ) SELECT `+qualifiedTicketColumns()+`,t.delivery,t.failures FROM candidates c JOIN winning_tickets w ON w.seq=c.seq JOIN ticket_state t ON t.hash=c.hash ORDER BY c.position,c.visited,c.seq LIMIT ?`, time.Now().UnixMilli(), limit)
+ ) SELECT `+qualifiedTicketColumns()+`,t.delivery,t.failures,COALESCE(w.enqueued_at,'') FROM candidates c JOIN winning_tickets w ON w.seq=c.seq JOIN ticket_state t ON t.hash=c.hash ORDER BY c.position,c.visited,c.seq LIMIT ?`, time.Now().UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}
 	var out []queuedTicket
 	for rows.Next() {
-		var d string
-		var failures int
+		var item queuedTicket
 		var fields ticketFields
-		args := append(fields.destinations(), &d, &failures)
+		args := append(fields.destinations(), &item.delivery, &item.failures, &item.enqueued)
 		if err = rows.Scan(args...); err != nil {
 			rows.Close()
 			return nil, err
@@ -317,7 +343,8 @@ func (s *RedeemerDB) page(ctx context.Context, limit int) ([]queuedTicket, error
 			rows.Close()
 			return nil, e
 		}
-		out = append(out, queuedTicket{t, d, failures})
+		item.ticket = t
+		out = append(out, item)
 	}
 	err = rows.Err()
 	rows.Close()

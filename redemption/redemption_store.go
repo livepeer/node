@@ -246,7 +246,8 @@ func (s *RedeemerDB) finishTicket(ctx context.Context, sig []byte, phase string,
 		return err
 	}
 	defer tx.Rollback()
-	if phase == "confirmed" || phase == "used" || (phase == "expired" && len(observation) > 0) {
+	settledIneligible := (phase == "expired" || phase == "invalid") && len(observation) > 0
+	if phase == "confirmed" || phase == "used" || settledIneligible {
 		if len(observation) != 1 || observation[0].Number == nil || !observation[0].Number.IsInt64() || observation[0].Number.Sign() < 0 || observation[0].BlockHash == (ethcommon.Hash{}) {
 			return errors.New("settlement block evidence required")
 		}
@@ -330,8 +331,8 @@ func (s *RedeemerDB) finishTicket(ctx context.Context, sig []byte, phase string,
 	} else if n == 0 {
 		return commit()
 	}
-	if phase == "expired" && len(observation) > 0 {
-		if _, err := tx.ExecContext(ctx, "UPDATE ticket_state SET settled=1,settlement='expired' WHERE hash=(SELECT ticket_hash FROM winning_tickets WHERE sig=?)", sig); err != nil {
+	if settledIneligible {
+		if _, err := tx.ExecContext(ctx, "UPDATE ticket_state SET settled=1,settlement=? WHERE hash=(SELECT ticket_hash FROM winning_tickets WHERE sig=?)", phase, sig); err != nil {
 			return err
 		}
 	}
