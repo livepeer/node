@@ -269,11 +269,13 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 		defer ticker.Stop()
 		for {
 			tick, done := context.WithTimeout(eth.WithRPCWork(ctx, "background"), snapshotMaxAge)
-			snapshot, chainErr := chain.Snapshot(tick)
 			status.Lock()
-			status.snapshotOK = chainErr == nil && (status.snapshot.Number == nil || snapshot.Number.Cmp(status.snapshot.Number) >= 0)
-			// Repeated reads of a stalled head do not refresh its age.
-			if status.snapshotOK && snapshot.BlockHash != status.snapshot.BlockHash {
+			previous := status.snapshot
+			status.Unlock()
+			snapshot, chainErr := chain.RedemptionAdmissionSnapshot(tick, previous)
+			status.Lock()
+			status.snapshotOK = chainErr == nil && (previous.Number == nil || snapshot.Number.Cmp(previous.Number) >= 0)
+			if status.snapshotOK {
 				status.snapshot = snapshot
 			}
 			status.Unlock()
