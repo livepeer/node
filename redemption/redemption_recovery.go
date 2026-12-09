@@ -131,14 +131,27 @@ func (r *redemptionRecovery) prepareReplacement(ctx context.Context, previous, n
 			return errors.Join(errReplacementDeferred, err)
 		}
 	}
-	if r.chain.Contracts.CheckRedemptionCost {
+	standalone := r.store.binding.Role == "redeemer"
+	if standalone || r.chain.Contracts.CheckRedemptionCost {
 		ticket, err := r.store.winningTicket(ctx, sig)
 		if err != nil {
 			return err
 		}
 		cost := new(big.Int).Mul(new(big.Int).SetUint64(next.Gas()), next.GasFeeCap())
-		if ticket.FaceValue.Cmp(cost) <= 0 {
+		if r.chain.Contracts.CheckRedemptionCost && ticket.FaceValue.Cmp(cost) <= 0 {
 			return errors.Join(errReplacementDeferred, eth.ErrUneconomicalRedemption)
+		}
+		if standalone {
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			finalized, err := r.chain.RedemptionSnapshot(probe, "finalized")
+			if err != nil || !finalized.ValidTicketRound(ticket.CreationRound) {
+				return errors.Join(errReplacementDeferred, err)
+			}
+			hash, err := r.chain.RoundHashAt(probe, ticket.CreationRound, finalized)
+			if err != nil || hash == (common.Hash{}) || hash != ticket.CreationRoundBlockHash {
+				return errors.Join(errReplacementDeferred, err)
+			}
 		}
 	}
 	return r.store.recordTransaction(ctx, sig, identity, previous.Hash().Hex())

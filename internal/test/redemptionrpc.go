@@ -26,6 +26,7 @@ type RedemptionRPC struct {
 	RegisteredAccount                       common.Address
 	Validity, FinalizedRound                int64
 	RoundLength                             int64
+	RoundHash                               common.Hash
 	BlockTime                               uint64
 	SnapshotError, ReceiptMissingStatus     bool
 	UnavailableRoundHash                    int64
@@ -110,6 +111,9 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if selector("roundLength()") {
 			result = fmt.Sprintf("0x%064x", f.RoundLength)
+		}
+		if selector("blockHashForRound(uint256)") && f.RoundHash != (common.Hash{}) {
+			result = f.RoundHash.Hex()
 		}
 		if f.UnavailableRoundHash != 0 && selector("blockHashForRound(uint256)") && strings.HasSuffix(call.Input, fmt.Sprintf("%064x", f.UnavailableRoundHash)) {
 			if f.WaitForRoundHash {

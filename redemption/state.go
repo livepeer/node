@@ -254,19 +254,6 @@ func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err := s.checkTicketLifetime(t); err != nil {
-		return err
-	}
-	if err = s.capacity(ctx, tx, t.Recipient, 1); err != nil {
-		return err
-	}
-	if err = insertTicket(ctx, tx, t); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *RedeemerDB) checkTicketLifetime(t *pm.SignedTicket) error {
 	if s.snapshot == nil {
 		return eth.ErrObservationUnavailable
 	}
@@ -287,7 +274,13 @@ func (s *RedeemerDB) checkTicketLifetime(t *pm.SignedTicket) error {
 	case !ok:
 		return eth.ErrObservationUnavailable
 	}
-	return nil
+	if err = s.capacity(ctx, tx, t.Recipient, 1); err != nil {
+		return err
+	}
+	if err = insertTicket(ctx, tx, t); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func ValidateTicket(t *pm.SignedTicket) error {

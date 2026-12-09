@@ -344,7 +344,7 @@ func (s *RedeemerDB) finishTicket(ctx context.Context, sig []byte, phase string,
 	}
 	if err == nil && (phase == "expired" || phase == "invalid") {
 		// Submission eligibility can end before an uncertain send finalizes.
-		// A finalized hash mismatch closes the ticket without replacing transaction evidence.
+		// Keep every predecessor receipt-visible until actual settlement.
 		if phase != "invalid" || !settledIneligible {
 			_, err = tx.ExecContext(ctx, `UPDATE redemption_transactions SET phase=?,error=NULL WHERE hash=? AND phase NOT IN ('confirmed','reverted','superseded')`, phase, hash)
 		}

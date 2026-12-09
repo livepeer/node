@@ -52,14 +52,13 @@ func (e *PaymentEngine) observeSnapshotLocked(snapshot pm.ChainSnapshot) error {
 		return eth.ErrObservationUnavailable
 	}
 	if block := snapshot.DirectExecutionBlock(); block != nil {
-		if block.Sign() < 0 || snapshot.BlockHash == (ethcommon.Hash{}) {
+		if block.Sign() < 0 || snapshot.BlockHash == (ethcommon.Hash{}) ||
+			(e.lastDirectBlock != nil && block.Cmp(e.lastDirectBlock) < 0) {
 			return eth.ErrObservationUnavailable
 		}
 		if e.lastDirectBlock == nil || block.Cmp(e.lastDirectBlock) > 0 {
 			e.lastDirectBlock = new(big.Int).Set(block)
 			e.lastDirectHash = snapshot.BlockHash
-		} else if block.Cmp(e.lastDirectBlock) < 0 {
-			return eth.ErrObservationUnavailable
 		} else if snapshot.BlockHash != e.lastDirectHash {
 			// Competing hashes at this height are unusable until the chain advances.
 			e.lastDirectHash = ethcommon.Hash{}

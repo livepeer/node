@@ -121,7 +121,7 @@ func HandlerWithAuthorization(s *RedeemerDB, authorize func(http.ResponseWriter,
 		}
 		t, err := req.Ticket.SignedTicket()
 		if err != nil {
-			http.Error(w, errInvalidWinningTicket.Error(), http.StatusBadRequest)
+			http.Error(w, "invalid winning ticket", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

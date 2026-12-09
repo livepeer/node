@@ -187,8 +187,7 @@ func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader, withRo
 		return ChainSnapshot{}, err
 	}
 	if withRoundTiming {
-		err := c.Contracts.readSnapshot(ctx, ref, snapshot.roundTimingReads(snapshot.addresses.rounds)...)
-		if err != nil || !snapshot.validRoundTiming() {
+		if err := c.Contracts.readSnapshot(ctx, ref, snapshot.roundTimingReads(snapshot.addresses.rounds)...); err != nil || !snapshot.validRoundTiming() {
 			return ChainSnapshot{}, errors.Join(ErrObservationUnavailable, err)
 		}
 	}

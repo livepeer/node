@@ -439,6 +439,26 @@ func TestWithheldReplacementPreservesPendingTicket(t *testing.T) {
 	}
 }
 
+func TestStandaloneWorkerWithholdsActiveReplacementAfterRoundHashChange(t *testing.T) {
+	f := newRecoveryRPC(t)
+	f.OnSend = func(*types.Transaction) {
+		f.Block++
+		f.RoundHash = common.HexToHash("0x2")
+	}
+	s, _ := boundStore(t, "redeemer", "chain", DefaultLimits)
+	ticket, _ := winningTicket(t, 1)
+	require.NoError(t, s.StoreWinningTicket(ticket))
+	worker := recoveryWorker(t, s, f.Chain(t), recoveryKey(t), RedemptionOptions{Timeout: 30 * time.Millisecond, MaxReplacements: 1})
+	nextResult := captureRecoveryResults(t, s)
+	require.Empty(t, worker.Process(t.Context()))
+	require.ErrorIs(t, nextResult().Error(), errReplacementDeferred)
+	require.Len(t, f.Transactions(), 1, "the live tracker must not replace the pending transaction")
+	require.Equal(t, "submitted", ticketPhase(t, s, ticket.Sig), "the worker has not settled the mismatch yet")
+	var identities int
+	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM redemption_transactions").Scan(&identities))
+	require.Equal(t, 1, identities, "the replacement must be blocked before persistence")
+}
+
 func TestRedemptionEligibility(t *testing.T) {
 	for _, tc := range []struct {
 		block, round        int64
