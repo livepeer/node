@@ -84,16 +84,22 @@ func (s *Service) SetDiscovery(orchestrators []*url.URL, grants ...string) error
 	}
 	urls := make([]*url.URL, 0, len(orchestrators))
 	for _, candidate := range orchestrators {
-		if err := discovery.ValidateURL(candidate); err != nil {
+		endpoint, err := discovery.StaticEndpoint(candidate)
+		if err != nil {
 			return err
 		}
-		parsed := candidate.Clone()
-		parsed.RawPath = strings.TrimRight(parsed.EscapedPath(), "/") + "/discovery"
-		parsed.Path, _ = url.PathUnescape(parsed.RawPath)
-		urls = append(urls, parsed)
+		urls = append(urls, endpoint)
 	}
 	client := policy.Client()
 	client.Timeout = 5 * time.Second
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		previous := via[len(via)-1].URL
+		if previous.RawQuery != "" && (previous.Scheme != req.URL.Scheme || previous.Host != req.URL.Host) {
+			req.Header.Del("Referer")
+		}
+		return checkRedirect(req, via)
+	}
 	s.collector.Close()
 	s.collector = &discovery.Collector[discoveredRunner]{Client: client, MaxFailures: s.collector.MaxFailures, Observe: s.metrics.Discovery}
 	if s.orchWebhook == nil {
@@ -225,6 +231,7 @@ type discoveredGPU struct {
 type discoveredRunner struct {
 	ObservedAt        string         `json:"observed_at"`
 	URL               string         `json:"url"`
+	OpenAPIURL        string         `json:"openapi_url,omitempty"`
 	App               string         `json:"app"`
 	Version           string         `json:"version,omitempty"`
 	Metadata          string         `json:"metadata,omitempty"`
@@ -244,6 +251,8 @@ type discoveredRunner struct {
 func (r discoveredRunner) DiscoveryIdentity() (string, string, string) {
 	return r.URL, r.App, r.ObservedAt
 }
+
+func (r discoveredRunner) DiscoveryOpenAPIURL() string { return r.OpenAPIURL }
 
 type discoveredOrchestrator struct {
 	discovery.Entry[discoveredRunner]
@@ -480,6 +489,10 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	if accountingRate != nil && accountingRate.Sign() > 0 {
 		value := new(big.Rat).Quo(draft.Usage.Fee, accountingRate).FloatString(18)
 		draft.State.FeeUSD = new(strings.TrimSuffix(strings.TrimRight(value, "0"), "."))
+	}
+	if draft.State.FeeWei == "0" || (draft.State.FeeUSD != nil && *draft.State.FeeUSD == "0") {
+		signerError(w, http.StatusBadRequest, "payment fee is below accounting precision")
+		return
 	}
 	if err := s.authorizePayment(r, req, info.Price, &draft.State); err != nil {
 		outcome = paymentOutcome(err)
