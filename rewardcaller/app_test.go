@@ -344,25 +344,35 @@ func TestRewardReplacesDroppedTargetOnSameNonce(t *testing.T) {
 	require.Equal(t, sent[0].Nonce(), sent[1].Nonce())
 }
 
-func TestRewardDoesNotCreditRetargetFromEarlierReceipt(t *testing.T) {
-	f := test.NewRedemptionRPC(t)
-	caller := newProtocol(t, serviceParams(t, f), 1)
-	f.Mu.Lock()
-	f.LoseNextResponse = true
-	f.Mu.Unlock()
-	_, err := caller.Reward(t.Context(), orchestrator)
-	require.Equal(t, "broadcast", failureStage(err))
-	original := f.Transactions()[0]
-	f.Mu.Lock()
-	f.RewardCaller = common.HexToAddress("0x0200")
-	f.OnMine = nil // Expose the receipt before the account nonce view advances.
-	f.OnSend = func(_ *types.Transaction) { f.MineLocked(original, true) }
-	f.Mu.Unlock()
-	hash, err := caller.Reward(t.Context(), common.HexToAddress("0x1004"))
-	require.ErrorIs(t, err, errPending)
-	require.Equal(t, original.Hash(), hash)
-	require.Nil(t, caller.outstanding)
-	require.Len(t, f.Transactions(), 2)
+func TestRewardRetargetPreservesReceiptOwnership(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		success bool
+	}{
+		{"succeeded", true},
+		{"reverted", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := test.NewRedemptionRPC(t)
+			caller := newProtocol(t, serviceParams(t, f), 1)
+			f.Mu.Lock()
+			f.LoseNextResponse = true
+			f.Mu.Unlock()
+			_, err := caller.Reward(t.Context(), orchestrator)
+			require.Equal(t, "broadcast", failureStage(err))
+			original := f.Transactions()[0]
+			f.Mu.Lock()
+			f.RewardCaller = common.HexToAddress("0x0200")
+			f.OnMine = nil // Expose the receipt before the account nonce view advances.
+			f.OnSend = func(_ *types.Transaction) { f.MineLocked(original, tt.success) }
+			f.Mu.Unlock()
+			hash, err := caller.Reward(t.Context(), common.HexToAddress("0x1004"))
+			require.ErrorIs(t, err, errPending)
+			require.Equal(t, original.Hash(), hash)
+			require.Nil(t, caller.outstanding)
+			require.Len(t, f.Transactions(), 2)
+		})
+	}
 }
 
 func TestRewardSpentAllowanceSkipsStalePendingRead(t *testing.T) {

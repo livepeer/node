@@ -77,7 +77,7 @@ func rewardOne(ctx context.Context, c chain, wallet, orchestrator common.Address
 	default:
 		r.Transaction, r.Err = c.Reward(ctx, orchestrator)
 		switch {
-		case errors.Is(r.Err, errPending), errors.Is(r.Err, errNotNeeded): // The held transaction's fate is unknown, not a failure.
+		case errors.Is(r.Err, errPending), errors.Is(r.Err, errNotNeeded):
 			r.Outcome, r.Err = outcomePending, nil
 		case r.Err != nil:
 			r.Outcome = outcomeFailed
@@ -88,7 +88,7 @@ func rewardOne(ctx context.Context, c chain, wallet, orchestrator common.Address
 	return r
 }
 
-// errPending means a transaction from this wallet is still unresolved, so nothing new is sent.
+// errPending defers the current orchestrator's reward to a later pass.
 var errPending = errors.New("wallet transaction pending")
 
 // protocol submits delegated reward calls from the dedicated wallet. At most one
@@ -241,23 +241,21 @@ func (p *protocol) confirm(ctx context.Context, orchestrator common.Address, tx 
 		p.owners[next.Hash] = orchestrator
 		return nil
 	})
+	hash := tx.Hash
+	if confirmation.Hash != (common.Hash{}) {
+		hash = confirmation.Hash
+		owner := p.owners[hash]
+		p.clearOutstanding()
+		if owner != orchestrator {
+			return hash, errPending
+		}
+	} else if p.outstanding != nil {
+		hash = p.outstanding.Hash
+	}
 	if err != nil {
-		hash := tx.Hash
-		if p.outstanding != nil {
-			hash = p.outstanding.Hash
-		}
-		if confirmation.Hash != (common.Hash{}) {
-			hash = confirmation.Hash
-			p.clearOutstanding()
-		}
 		return hash, stageError{"confirm", err}
 	}
-	rewardedTarget := p.owners[confirmation.Hash]
-	p.clearOutstanding()
-	if rewardedTarget != orchestrator {
-		return confirmation.Hash, errPending
-	}
-	return confirmation.Hash, nil
+	return hash, nil
 }
 
 var rewardForTranscoder = crypto.Keccak256([]byte("rewardForTranscoderWithHint(address,address,address)"))[:4]
