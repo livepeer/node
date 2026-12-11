@@ -304,7 +304,9 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered := make([]discoveredRunner, 0, len(entry.Runners))
 		for _, runner := range entry.Runners {
-			if len(appFilter) > 0 && !slices.Contains(appFilter, runner.App) {
+			if len(appFilter) > 0 && !slices.ContainsFunc(appFilter, func(app string) bool {
+				return strings.EqualFold(runner.App, app)
+			}) {
 				continue
 			}
 			name := ""
