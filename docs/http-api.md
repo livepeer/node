@@ -46,10 +46,8 @@ not update runner state on the orchestrator. A fresh registration or loss of
 orchestrator state starts a new sequence. A reconnecting runner can resume from
 the `seq` returned in a 409 response.
 
-The case-sensitive `id` identifies a registration within a node and is used in
-`/apps/{app_id}/…` routes. Omit `id` to generate one, then retain the returned ID
-in later snapshots. O2R events use `app_id`. The `app` name may repeat across
-registrations and is published in discovery as supplied.
+App IDs are unique per node; names may repeat. Omit `id` to generate one, then
+retain the returned ID in later snapshots. O2R events use `app_id`.
 Successful full `apps` snapshot responses list all runner registrations,
 including draining apps, and Node's session IDs, including pending payment
 reservations. Absence from a fresh, complete response confirms removal;
@@ -125,10 +123,10 @@ response's `address` retains the orchestrator HTTP(S) base URL described above.
 
 `GET /discover-orchestrators` returns cached runner inventories.
 
-After [deduplicating runners](#discovery-http), the signer matches `app` and
-the advertised Ethereum address (`orchestrator`) case-insensitively. Include the
-`0x` prefix for addresses. GPU names (`gpu`) match exactly. A match can use any
-of a filter's repeated values and must satisfy all supplied filters. An `orchestrator`
+After [deduplicating runners](#discovery-http), the signer matches `app` and GPU
+name (`gpu`) case-insensitively. It matches `orchestrator` against the advertised Ethereum
+address case-insensitively, including the `0x` prefix. A match can use any of a
+filter's repeated values and must satisfy all supplied filters. An `orchestrator`
 filter excludes entries without an address. Empty or invalid values match no
 address.
 `caps` and payment price ceilings do not apply.

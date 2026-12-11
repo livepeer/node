@@ -122,7 +122,7 @@ func TestSignerDiscovery(t *testing.T) {
 		{[]string{"bad-openapi"}, "", 200, []string{"cpu"}},
 		{[]string{"empty-openapi"}, "", 200, []string{"retained", "cpu"}},
 		{[]string{"lenient"}, "", 200, []string{"retained", "cpu"}},
-		{[]string{"good"}, "app=missing&app=RETAINED&gpu=L40S&gpu=H100", 200, []string{"retained"}},
+		{[]string{"good"}, "app=missing&app=RETAINED&gpu=L40S&gpu=h100", 200, []string{"retained"}},
 		{[]string{"good"}, "app=cpu", 200, []string{"cpu"}},
 		{[]string{"good"}, "app=retained&gpu=L40S", 200, nil},
 		{[]string{"good"}, "app=cpu&gpu=H100", 200, nil},

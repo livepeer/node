@@ -313,7 +313,9 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 			if runner.GPU != nil {
 				name = strings.TrimSpace(runner.GPU.Name)
 			}
-			if len(gpuFilter) > 0 && !slices.Contains(gpuFilter, name) {
+			if len(gpuFilter) > 0 && !slices.ContainsFunc(gpuFilter, func(gpu string) bool {
+				return strings.EqualFold(name, gpu)
+			}) {
 				continue
 			}
 			filtered = append(filtered, runner)
