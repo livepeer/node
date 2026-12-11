@@ -124,7 +124,7 @@ response's `address` retains the orchestrator HTTP(S) base URL described above.
 `GET /discover-orchestrators` returns cached runner inventories.
 
 After [deduplicating runners](#discovery-http), the signer matches `app` and GPU
-name (`gpu`) exactly. It matches `orchestrator` against the advertised Ethereum
+name (`gpu`) case-insensitively. It matches `orchestrator` against the advertised Ethereum
 address case-insensitively, including the `0x` prefix. A match can use any of a
 filter's repeated values and must satisfy all supplied filters. An `orchestrator`
 filter excludes entries without an address. Empty or invalid values match no

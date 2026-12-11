@@ -304,14 +304,18 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered := make([]discoveredRunner, 0, len(entry.Runners))
 		for _, runner := range entry.Runners {
-			if len(appFilter) > 0 && !slices.Contains(appFilter, runner.App) {
+			if len(appFilter) > 0 && !slices.ContainsFunc(appFilter, func(app string) bool {
+				return strings.EqualFold(runner.App, app)
+			}) {
 				continue
 			}
 			name := ""
 			if runner.GPU != nil {
 				name = strings.TrimSpace(runner.GPU.Name)
 			}
-			if len(gpuFilter) > 0 && !slices.Contains(gpuFilter, name) {
+			if len(gpuFilter) > 0 && !slices.ContainsFunc(gpuFilter, func(gpu string) bool {
+				return strings.EqualFold(name, gpu)
+			}) {
 				continue
 			}
 			filtered = append(filtered, runner)

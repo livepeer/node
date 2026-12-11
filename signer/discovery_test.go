@@ -38,7 +38,7 @@ func TestSignerDiscovery(t *testing.T) {
 	bodies := map[string]string{
 		"empty": "[]", "good": advertised, "failed": "", "malformed": "not JSON",
 		"legacy": strings.NewReplacer(orchestratorField, "", ":9000", ":9001").Replace(advertised),
-		"other":  strings.NewReplacer(recipient, otherRecipient, ":9000", ":9002").Replace(advertised),
+		"other":  strings.NewReplacer(recipient, otherRecipient, ":9000", ":9002", `"app":"retained"`, `"app":"Retained"`).Replace(advertised),
 		"stale":  strings.NewReplacer(recipient, otherRecipient, "2026-01-01", "2025-12-31").Replace(advertised),
 		"lenient": strings.NewReplacer(
 			`"price":10,`, `"price":"10",`,
@@ -122,7 +122,7 @@ func TestSignerDiscovery(t *testing.T) {
 		{[]string{"bad-openapi"}, "", 200, []string{"cpu"}},
 		{[]string{"empty-openapi"}, "", 200, []string{"retained", "cpu"}},
 		{[]string{"lenient"}, "", 200, []string{"retained", "cpu"}},
-		{[]string{"good"}, "app=missing&app=retained&gpu=L40S&gpu=H100", 200, []string{"retained"}},
+		{[]string{"good"}, "app=missing&app=RETAINED&gpu=L40S&gpu=h100", 200, []string{"retained"}},
 		{[]string{"good"}, "app=cpu", 200, []string{"cpu"}},
 		{[]string{"good"}, "app=retained&gpu=L40S", 200, nil},
 		{[]string{"good"}, "app=cpu&gpu=H100", 200, nil},
@@ -170,15 +170,17 @@ func TestSignerDiscovery(t *testing.T) {
 	t.Run("multiple orchestrators", func(t *testing.T) {
 		urls := []*url.URL{sources["legacy"], sources["other"], sources["good"]}
 		require.NoError(t, s.SetDiscovery(urls, endpoint.Hostname()))
-		w := discoveryResponse(s, "orchestrator="+strings.ToUpper(recipient)+"&orchestrator="+otherRecipient)
+		w := discoveryResponse(s, "app=RETAINED&orchestrator="+strings.ToUpper(recipient)+"&orchestrator="+otherRecipient)
 		require.Equal(t, http.StatusOK, w.Code)
 		var result []discoveredOrchestrator
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
-		var recipients []string
+		names := map[string]string{}
 		for _, entry := range result {
-			recipients = append(recipients, entry.Orchestrator)
+			require.Len(t, entry.Runners, 1)
+			names[entry.Orchestrator] = entry.Runners[0].App
 		}
-		require.ElementsMatch(t, []string{recipient, otherRecipient}, recipients)
+		require.Len(t, result, 2)
+		require.Equal(t, map[string]string{recipient: "retained", otherRecipient: "Retained"}, names)
 	})
 }
 
