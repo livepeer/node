@@ -770,8 +770,9 @@ func TestAdaptiveChallengeAndRefreshFundingFailures(t *testing.T) {
 			funds.WithdrawRound.Add(funds.Snapshot.Round, big.NewInt(1))
 			return funds, nil
 		}, http.StatusBadRequest},
-		{"reserve committed to a pending win", func(funds pm.PayerFunds) (pm.PayerFunds, error) {
-			funds.Reserve.SetInt64(10)
+		{"funds committed to a pending win", func(funds pm.PayerFunds) (pm.PayerFunds, error) {
+			funds.Deposit.SetInt64(3)
+			funds.Reserve.SetInt64(12)
 			return funds, nil
 		}, http.StatusBadRequest},
 	} {
@@ -981,4 +982,40 @@ func TestAdaptiveReceiptChecksActualBatchAndConsumesOverflowNonces(t *testing.T)
 	require.Equal(t, http.StatusForbidden, submit(winners[0], losers[2]))
 	require.Equal(t, http.StatusForbidden, submit(losers[0], losers[2]))
 	require.Equal(t, http.StatusOK, submit(losers[2]))
+}
+
+func TestQuoteAndReceiptHonorInFlightDepositThreshold(t *testing.T) {
+	legacy, chain, key, _ := newRecipientTestEngine(t)
+	ctx := t.Context()
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	legacy.faceValue.SetInt64(760)
+	require.NoError(t, receiveRecipientPayment(t, legacy, key, issueRecipientParams(t, legacy, key), 1))
+	pending, err := legacy.store.SelectEarliestWinningTicket(payer, 0)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.NoError(t, legacy.store.RecordPrepared(ctx, pending, eth.SignedTransaction{Hash: ethcommon.HexToHash("0x123"), Raw: []byte{1}}))
+
+	deposit := int64(2280)
+	chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+		funds.Deposit.SetInt64(deposit)
+		funds.Reserve.SetInt64(1250)
+		return funds, nil
+	}
+	policy := pm.DefaultPayerPolicy()
+	policy.DepositMultiplier = 2 // The reserve exception uses the full deposit.
+	engine, err := NewAdaptivePaymentEngine(legacy.store, chain, legacy.recipient, big.NewInt(760), TicketSizing{
+		PayerPolicy: policy, MeteredTicketSeconds: 3,
+	})
+	require.NoError(t, err)
+	quote := issueRecipientParams(t, engine, key)
+	require.Equal(t, big.NewInt(760).Bytes(), quote.TicketParams.FaceValue)
+
+	deposit--
+	_, face, _, err := engine.quoteTicket(ctx, payer, 9, "fixed")
+	require.NoError(t, err)
+	require.Equal(t, big.NewInt(490), face)
+	require.ErrorIs(t, receiveRecipientPayment(t, engine, key, quote, 1), pm.ErrPayerUnavailable)
+
+	deposit++
+	require.NoError(t, receiveRecipientPayment(t, engine, key, quote, 1))
 }

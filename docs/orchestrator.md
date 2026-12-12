@@ -143,10 +143,14 @@ fixed request. Hourly discovery prices are normalized to USD and wei per second.
 
 Node sizes tickets when it issues or refreshes paid session parameters. It
 starts from `TicketFaceValue` and caps the payout by the payer's deposit divided
-by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve
-after locally known unsettled wins. The payer's deposit plus that reserve must
-also cover accepted wins and unsettled wins across all recipients in the
-payment database.
+by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve.
+The full claimable reserve is available when this payer has no redemptions already
+in flight locally with this recipient or their deposit is at least three times the
+total face value of those redemptions. Below that threshold, Node subtracts that
+face value from the reserve cap. Redemptions with uncertain delivery or direct
+send outcomes count while they can still settle. A separate cap uses the payer's
+deposit plus claimable reserve, less all locally unsettled wins across recipients,
+including queued wins.
 
 Fixed-price and metered payments use the same collateral rule. Fund at least
 one win, with at most a 0.1% chance that payouts exceed available collateral

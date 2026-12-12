@@ -272,15 +272,13 @@ func TestAdaptiveAdmissionChecksRiskAndWinningPayout(t *testing.T) {
 	s, pending := f.store(t, 9)
 	first, second := nextRecoveryTicket(pending, 10), nextRecoveryTicket(pending, 11)
 	second.RecipientRandHash, second.TicketNonce = first.RecipientRandHash, 2
-	reserve := new(big.Int).Mul(pending.FaceValue, big.NewInt(2))
-	collateral := new(big.Int).Mul(reserve, big.NewInt(10))
-	funding := &ReceiptFunding{Recipient: pending.Recipient, Reserve: reserve, FaceValue: pending.FaceValue, WinProb: pending.WinProb, BatchSize: 2}
+	collateral := big.NewInt(2000)
+	funding := &ReceiptFunding{Recipient: pending.Recipient, Reserve: big.NewInt(999), FaceValue: pending.FaceValue, WinProb: pending.WinProb, BatchSize: 2}
 	admit := func(tickets ...*pm.SignedTicket) error {
 		return s.StoreFundedWinningTickets(t.Context(), pending.PayerAddress, first.RecipientRandHash, collateral, tickets, f.CollateralSnapshot(), funding)
 	}
-	funding.Reserve.SetInt64(999)
 	require.ErrorIs(t, admit(), ErrReceiptRisk, "even losing batches need a funded payout")
-	funding.Reserve.SetInt64(2000)
+	funding.Reserve.SetInt64(1000)
 	limits := s.limits
 	s.limits = Limits{Pending: 2, PerRecipient: 2}
 	require.ErrorIs(t, admit(), ErrCapacity, "queue limits use the submitted count")
@@ -289,8 +287,8 @@ func TestAdaptiveAdmissionChecksRiskAndWinningPayout(t *testing.T) {
 	require.ErrorIs(t, admit(first, second), ErrWinningPayout)
 	require.NoError(t, admit())
 	funding.BatchSize = 4
-	// Both concurrent receipts can fund one win individually. Only one can
-	// commit against the same reserve.
+	// Both receipts can fund one win individually. After one commits,
+	// the payer's unsettled wins exhaust the combined backing.
 	results := make(chan error, 2)
 	go func() { results <- admit(first) }()
 	go func() { results <- admit(second) }()
@@ -305,12 +303,65 @@ func TestAdaptiveAdmissionChecksRiskAndWinningPayout(t *testing.T) {
 	require.Equal(t, 2, count)
 
 	funding.BatchSize, funding.WinProb = 2, nil
-	funding.Reserve.SetInt64(3999)
+	funding.Reserve.SetInt64(2000)
+	collateral.SetInt64(3999)
 	require.ErrorIs(t, admit(), ErrReceiptRisk, "legacy funding must cover the whole batch")
-	funding.Reserve.SetInt64(4000)
+	collateral.SetInt64(4000)
 	legacyWin := nextRecoveryTicket(pending, 12)
 	legacyWin.RecipientRandHash, legacyWin.TicketNonce = first.RecipientRandHash, 3
 	require.NoError(t, admit(legacyWin))
+}
+
+func TestAvailableCollateralAppliesInFlightDepositThreshold(t *testing.T) {
+	f := newRecoveryRPC(t)
+	s, ticket := f.store(t, 9)
+	ctx := t.Context()
+	available := func(deposit, want int64) {
+		t.Helper()
+		funds := pm.PayerFunds{Deposit: big.NewInt(deposit), Reserve: big.NewInt(1500), Snapshot: f.CollateralSnapshot()}
+		actual, err := s.AvailableCollateral(ctx, ticket.PayerAddress, ticket.Recipient, funds)
+		require.NoError(t, err)
+		require.Equal(t, big.NewInt(want), actual)
+	}
+
+	available(2500, 1500) // Queued win.
+	for _, phase := range []string{"sending", "acknowledged"} {
+		require.NoError(t, s.delivery(ctx, ticket, phase, 0))
+		available(2999, 500)
+		available(3000, 1500)
+	}
+	require.NoError(t, s.delivery(ctx, ticket, "retryable", 1))
+	available(2500, 1500)
+
+	// Both signed identities can be live for the same ticket. Count its
+	// liability once while either direct transaction is in flight.
+	tx := eth.SignedTransaction{Hash: ethcommon.HexToHash("0xa"), Raw: []byte{1}}
+	require.NoError(t, s.RecordPrepared(ctx, ticket, tx))
+	require.NoError(t, s.recordTransaction(ctx, ticket.Sig, eth.SignedTransaction{Hash: ethcommon.HexToHash("0xb"), Raw: []byte{2}}, tx.Hash.Hex()))
+	available(2999, 500)
+	available(3000, 1500)
+
+	// A timed-out send can still confirm when a retry marks it invalid.
+	for _, phase := range []string{"retryable", "invalid"} {
+		_, err := s.db.ExecContext(ctx, "UPDATE redemption_transactions SET phase=?, broadcast_at=?", phase, time.Now().UTC().Format(time.RFC3339Nano))
+		require.NoError(t, err)
+		available(2999, 500)
+		available(3000, 1500)
+	}
+
+	other := nextRecoveryTicket(ticket, 10)
+	other.Recipient = ethcommon.HexToAddress("0x9876")
+	require.NoError(t, s.StoreWinningTicket(other))
+	require.NoError(t, s.delivery(ctx, other, "acknowledged", 0))
+	available(3000, 1500) // The other recipient has its own active total.
+	available(900, 400)   // Both wins still consume payer-wide backing.
+
+	_, err := s.db.ExecContext(ctx, "UPDATE redemption_transactions SET phase='superseded'")
+	require.NoError(t, err)
+	available(2500, 1500)
+
+	require.NoError(t, s.finishTicket(ctx, ticket.Sig, "used", "", f.CollateralSnapshot()))
+	available(1000, 1500)
 }
 
 func TestFundedReceiptRejectsInvalidatedSnapshot(t *testing.T) {
@@ -360,11 +411,12 @@ func testInvalidatedReceipt(t *testing.T, overflow bool) {
 	}
 	winners := []*pm.SignedTicket{win}
 	if overflow {
-		// The recipient liability query reads recipient first. The capacity
+		require.NoError(t, s.delivery(t.Context(), pending, "acknowledged", 0))
+		// The in-flight liability query reads recipient first. The capacity
 		// query reads it again after the transaction's freshness gate.
 		_, err = s.db.ExecContext(t.Context(), "CREATE TEMP VIEW winning_tickets AS SELECT "+stopSQL+"(w.recipient) AS recipient,w.* FROM main.winning_tickets w")
 		funding.BatchSize = 2
-		funding.Reserve.SetInt64(2000)
+		funding.Reserve.SetInt64(1500)
 		second := nextRecoveryTicket(pending, 11)
 		second.RecipientRandHash, second.TicketNonce = win.RecipientRandHash, 2
 		winners = append(winners, second)
