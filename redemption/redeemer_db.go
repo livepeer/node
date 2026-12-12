@@ -276,8 +276,10 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 				return errors.New("winning ticket does not match receipt")
 			}
 		}
-		// Each winner has the quoted face value.
 		if len(tickets) > covered {
+			if err := snapshot.Validate(); err != nil {
+				return err
+			}
 			return ErrWinningPayout
 		}
 	}

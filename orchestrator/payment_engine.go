@@ -391,12 +391,11 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		}
 	}
 	err = e.store.storeWinningTickets(ctx, payer, params.RecipientRandHash, funds, winners, funding)
-	overflow := errors.Is(err, redemption.ErrWinningPayout)
 	if errors.Is(err, redemption.ErrReceiptRisk) {
 		e.metrics.Add("payment_collateral_rejections_total", 1, labels.With("reason", "batch_risk"))
 		return ethcommon.Address{}, nil, pm.ErrPayerUnavailable
 	}
-	if err != nil && !overflow {
+	if err != nil && !errors.Is(err, redemption.ErrWinningPayout) {
 		return ethcommon.Address{}, nil, err
 	}
 	if previous == nil {
@@ -407,7 +406,7 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		previous.nonceSeen[nonce] = true
 	}
 	e.nonceCount += len(batchNonces)
-	if overflow {
+	if err != nil {
 		e.metrics.Add("payment_collateral_rejections_total", 1, labels.With("reason", "winning_payout"))
 		return ethcommon.Address{}, nil, pm.ErrPayerUnavailable
 	}

@@ -314,6 +314,12 @@ func TestAdaptiveAdmissionChecksRiskAndWinningPayout(t *testing.T) {
 }
 
 func TestFundedReceiptRejectsInvalidatedSnapshot(t *testing.T) {
+	t.Run("before reporting overflow", func(t *testing.T) { testInvalidatedReceipt(t, true) })
+	t.Run("before committing winners", func(t *testing.T) { testInvalidatedReceipt(t, false) })
+}
+
+func testInvalidatedReceipt(t *testing.T, overflow bool) {
+	t.Helper()
 	f := newRecoveryRPC(t)
 	f.Mu.Lock()
 	f.BlockTime = uint64(time.Now().Unix())
@@ -338,19 +344,40 @@ func TestFundedReceiptRejectsInvalidatedSnapshot(t *testing.T) {
 	require.NoError(t, err)
 
 	stopSQL := fmt.Sprintf("stop_observer_%d", time.Now().UnixNano())
-	require.NoError(t, sqlite.RegisterScalarFunction(stopSQL, 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
-		stop()
-		return nil, nil
+	reads := 0
+	require.NoError(t, sqlite.RegisterScalarFunction(stopSQL, 1, func(_ *sqlite.FunctionContext, fields []driver.Value) (driver.Value, error) {
+		reads++
+		if !overflow || reads == 2 {
+			stop()
+		}
+		return fields[0], nil
 	}))
 	s, pending := f.store(t, 9)
-	_, err = s.db.ExecContext(t.Context(), "CREATE TEMP TRIGGER stop_after_insert AFTER INSERT ON winning_tickets BEGIN SELECT "+stopSQL+"(); END")
-	require.NoError(t, err)
 	win := nextRecoveryTicket(pending, 10)
 	funding := &ReceiptFunding{Recipient: win.Recipient, Reserve: big.NewInt(3000), FaceValue: win.FaceValue, WinProb: win.WinProb, BatchSize: 1}
 	admit := func(winners ...*pm.SignedTicket) error {
 		return s.StoreFundedWinningTickets(t.Context(), win.PayerAddress, win.RecipientRandHash, big.NewInt(10_000), winners, snapshot, funding)
 	}
-	require.ErrorIs(t, admit(win), eth.ErrObservationUnavailable, "invalidation during insert must roll back")
+	winners := []*pm.SignedTicket{win}
+	if overflow {
+		// The recipient liability query reads recipient first. The capacity
+		// query reads it again after the transaction's freshness gate.
+		_, err = s.db.ExecContext(t.Context(), "CREATE TEMP VIEW winning_tickets AS SELECT "+stopSQL+"(w.recipient) AS recipient,w.* FROM main.winning_tickets w")
+		funding.BatchSize = 2
+		funding.Reserve.SetInt64(2000)
+		second := nextRecoveryTicket(pending, 11)
+		second.RecipientRandHash, second.TicketNonce = win.RecipientRandHash, 2
+		winners = append(winners, second)
+	} else {
+		_, err = s.db.ExecContext(t.Context(), "CREATE TEMP TRIGGER stop_after_insert AFTER INSERT ON winning_tickets BEGIN SELECT "+stopSQL+"(NULL); END")
+	}
+	require.NoError(t, err)
+	require.ErrorIs(t, admit(winners...), eth.ErrObservationUnavailable)
+	if overflow {
+		require.Equal(t, 2, reads)
+		_, err = s.db.ExecContext(t.Context(), "DROP VIEW temp.winning_tickets")
+		require.NoError(t, err)
+	}
 	count, err := s.WinningTicketCount(win.PayerAddress)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)

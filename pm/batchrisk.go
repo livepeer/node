@@ -40,8 +40,7 @@ func batchRiskAllowed(count, covered int, odds *big.Int) bool {
 	// A ticket wins when a uniform 256-bit hash is strictly below odds.
 	// The accounting EV uses 2^256-1 instead and is unaffected by this check.
 	p, _ := new(big.Float).SetInt(odds).Float64()
-	p = math.Ldexp(p, -256)
-	overflow, boundary := binomialOverflow(count, covered, p)
+	overflow, boundary := binomialOverflow(count, covered, math.Ldexp(p, -256))
 	// If X is the number of winners, the conditional haircut is
 	// (n-k)*P(X=k)/(n*P(X<=k)). Compare without dividing by P(X<=k).
 	haircutMargin := float64(count-covered)*boundary/float64(count) - (1-overflow)/100
