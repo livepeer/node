@@ -53,12 +53,25 @@ type PaymentObserver struct {
 	lifecycle         context.Context
 	payers            map[payerKey]*payerEntry
 	payerReads        sync.WaitGroup
-	activeReads       int
+	payerReadLimit    int
+	payerReadWait     time.Duration
+	payerSlotReleased chan struct{}
+	activeReads       int // Includes canceled reads until their RPC exits.
 }
 
 func NewPaymentObserver(chain PaymentChain, requireL1 bool, recipient common.Address) *PaymentObserver {
 	chain.Observer = nil
-	return &PaymentObserver{chain: chain, interval: 5 * time.Second, maxAge: 30 * time.Second, now: time.Now, requireL1: requireL1 || chain.Contracts.RPC.requireL1, recipient: recipient}
+	return &PaymentObserver{chain: chain, interval: 5 * time.Second, maxAge: 30 * time.Second, now: time.Now, requireL1: requireL1 || chain.Contracts.RPC.requireL1, recipient: recipient, payerReadLimit: payerReadLimit}
+}
+
+// NewSignerPaymentObserver creates an observer for one payer that allows eight
+// concurrent funding reads. Additional reads wait up to one second for capacity
+// or until their context is canceled.
+func NewSignerPaymentObserver(chain PaymentChain, requireL1 bool) *PaymentObserver {
+	o := NewPaymentObserver(chain, requireL1, common.Address{})
+	o.payerReadLimit = 8
+	o.payerReadWait = time.Second
+	return o
 }
 
 // ObserveRedeemerBalance installs the local wallet's metrics callback before Run.
