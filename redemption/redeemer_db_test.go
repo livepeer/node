@@ -2,6 +2,7 @@ package redemption
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"io/fs"
 	"math/big"
@@ -12,9 +13,11 @@ import (
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/nodeconfig/migrations"
 	"github.com/livepeer/node/pm"
 	"github.com/stretchr/testify/require"
+	"modernc.org/sqlite"
 )
 
 type receiptReaderFunc func(context.Context, ethcommon.Hash) (*types.Receipt, error)
@@ -264,26 +267,93 @@ func TestRedemptionRollbackPreservesTransactionProgress(t *testing.T) {
 	}
 }
 
-func TestAdaptiveAdmissionChecksFullBatch(t *testing.T) {
+func TestAdaptiveAdmissionChecksRiskAndWinningPayout(t *testing.T) {
 	f := newRecoveryRPC(t)
-	s, ticket := f.store(t, 9)
-	first, second := nextRecoveryTicket(ticket, 10), nextRecoveryTicket(ticket, 11)
-	reserve := new(big.Int).Mul(ticket.FaceValue, big.NewInt(2))
+	s, pending := f.store(t, 9)
+	first, second := nextRecoveryTicket(pending, 10), nextRecoveryTicket(pending, 11)
+	second.RecipientRandHash, second.TicketNonce = first.RecipientRandHash, 2
+	reserve := new(big.Int).Mul(pending.FaceValue, big.NewInt(2))
 	collateral := new(big.Int).Mul(reserve, big.NewInt(10))
-	funding := &ReceiptFunding{Recipient: ticket.Recipient, Reserve: reserve, FaceValue: ticket.FaceValue, BatchSize: 2}
-	admit := func(tickets []*pm.SignedTicket) error {
-		return s.StoreFundedWinningTickets(t.Context(), ticket.PayerAddress, first.RecipientRandHash, collateral, tickets, f.CollateralSnapshot(), funding)
+	funding := &ReceiptFunding{Recipient: pending.Recipient, Reserve: reserve, FaceValue: pending.FaceValue, WinProb: pending.WinProb, BatchSize: 2}
+	admit := func(tickets ...*pm.SignedTicket) error {
+		return s.StoreFundedWinningTickets(t.Context(), pending.PayerAddress, first.RecipientRandHash, collateral, tickets, f.CollateralSnapshot(), funding)
 	}
-	for _, tickets := range [][]*pm.SignedTicket{nil, {first}, {first, second}} {
-		require.ErrorIs(t, admit(tickets), pm.ErrPayerUnavailable)
-	}
-	funding.Reserve.Add(funding.Reserve, ticket.FaceValue)
+	funding.Reserve.SetInt64(999)
+	require.ErrorIs(t, admit(), ErrReceiptRisk, "even losing batches need a funded payout")
+	funding.Reserve.SetInt64(2000)
 	limits := s.limits
 	s.limits = Limits{Pending: 2, PerRecipient: 2}
-	require.ErrorIs(t, admit(nil), ErrCapacity)
+	require.ErrorIs(t, admit(), ErrCapacity, "queue limits use the submitted count")
+	require.ErrorIs(t, admit(first, second), ErrCapacity, "queue capacity is independent of the outcome")
 	s.limits = limits
-	require.NoError(t, admit([]*pm.SignedTicket{first}))
-	count, err := s.WinningTicketCount(ticket.PayerAddress)
+	require.ErrorIs(t, admit(first, second), ErrWinningPayout)
+	require.NoError(t, admit())
+	funding.BatchSize = 4
+	// Both concurrent receipts can fund one win individually. Only one can
+	// commit against the same reserve.
+	results := make(chan error, 2)
+	go func() { results <- admit(first) }()
+	go func() { results <- admit(second) }()
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	require.NoError(t, a)
+	require.ErrorIs(t, b, ErrReceiptRisk)
+	count, err := s.WinningTicketCount(pending.PayerAddress)
 	require.NoError(t, err)
-	require.Equal(t, 2, count, "admission stores only actual wins")
+	require.Equal(t, 2, count)
+
+	funding.BatchSize, funding.WinProb = 2, nil
+	funding.Reserve.SetInt64(3999)
+	require.ErrorIs(t, admit(), ErrReceiptRisk, "legacy funding must cover the whole batch")
+	funding.Reserve.SetInt64(4000)
+	legacyWin := nextRecoveryTicket(pending, 12)
+	legacyWin.RecipientRandHash, legacyWin.TicketNonce = first.RecipientRandHash, 3
+	require.NoError(t, admit(legacyWin))
+}
+
+func TestFundedReceiptRejectsInvalidatedSnapshot(t *testing.T) {
+	f := newRecoveryRPC(t)
+	f.Mu.Lock()
+	f.BlockTime = uint64(time.Now().Unix())
+	f.Mu.Unlock()
+	ctx, stop := context.WithCancel(t.Context())
+	observer := eth.NewPaymentObserver(f.Chain(t), false, ethcommon.Address{})
+	refreshed := make(chan error, 1)
+	observer.OnRefresh = func(_ time.Duration, err error) {
+		select {
+		case refreshed <- err:
+		case <-ctx.Done():
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		observer.Run(ctx)
+	}()
+	t.Cleanup(func() { stop(); <-done })
+	require.NoError(t, <-refreshed)
+	snapshot, err := observer.Snapshot(t.Context())
+	require.NoError(t, err)
+
+	stopSQL := fmt.Sprintf("stop_observer_%d", time.Now().UnixNano())
+	require.NoError(t, sqlite.RegisterScalarFunction(stopSQL, 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+		stop()
+		return nil, nil
+	}))
+	s, pending := f.store(t, 9)
+	_, err = s.db.ExecContext(t.Context(), "CREATE TEMP TRIGGER stop_after_insert AFTER INSERT ON winning_tickets BEGIN SELECT "+stopSQL+"(); END")
+	require.NoError(t, err)
+	win := nextRecoveryTicket(pending, 10)
+	funding := &ReceiptFunding{Recipient: win.Recipient, Reserve: big.NewInt(3000), FaceValue: win.FaceValue, WinProb: win.WinProb, BatchSize: 1}
+	admit := func(winners ...*pm.SignedTicket) error {
+		return s.StoreFundedWinningTickets(t.Context(), win.PayerAddress, win.RecipientRandHash, big.NewInt(10_000), winners, snapshot, funding)
+	}
+	require.ErrorIs(t, admit(win), eth.ErrObservationUnavailable, "invalidation during insert must roll back")
+	count, err := s.WinningTicketCount(win.PayerAddress)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	funding.Reserve.SetInt64(0)
+	require.ErrorIs(t, admit(), eth.ErrObservationUnavailable, "an already stale observation takes precedence over reserve risk")
 }

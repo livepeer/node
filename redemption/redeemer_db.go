@@ -203,12 +203,18 @@ func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Ad
 }
 
 type ReceiptFunding struct {
-	Recipient          ethcommon.Address
-	Reserve, FaceValue *big.Int
-	BatchSize          int
+	Recipient                   ethcommon.Address
+	Reserve, FaceValue, WinProb *big.Int
+	BatchSize                   int
 }
 
-// StoreFundedWinningTickets checks the full batch when funding is present.
+var (
+	ErrReceiptRisk   = fmt.Errorf("batch exceeds reserve risk limits: %w", pm.ErrPayerUnavailable)
+	ErrWinningPayout = fmt.Errorf("winning payout exceeds available collateral: %w", pm.ErrPayerUnavailable)
+)
+
+// StoreFundedWinningTickets checks batch risk and the actual payout in the same
+// transaction as the winning-ticket inserts.
 func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcommon.Address, randHash ethcommon.Hash, collateral *big.Int, tickets []*pm.SignedTicket, snapshot pm.ChainSnapshot, funding *ReceiptFunding) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -233,28 +239,46 @@ func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcom
 	}
 	count := len(tickets)
 	var recipient ethcommon.Address
-	if count > 0 {
-		recipient = tickets[0].Recipient
-	}
+	var covered int
 	if funding != nil {
 		if funding.BatchSize < count || funding.BatchSize < 1 || funding.BatchSize > pm.MaxTicketBatchSize {
 			return errors.New("invalid receipt batch size")
 		}
-		// Check worst-case exposure for the signed batch. Only actual winners
-		// are stored as liability.
 		count, recipient = funding.BatchSize, funding.Recipient
-		exposure := new(big.Int).Mul(funding.FaceValue, big.NewInt(int64(count)))
 		available, err := availableCollateral(ctx, tx, payer, recipient, funding.Reserve, collateral)
 		if err != nil {
 			return err
 		}
-		if exposure.Cmp(available) > 0 {
-			return pm.ErrPayerUnavailable
+		if err := snapshot.Validate(); err != nil {
+			return err
 		}
+		covered = pm.CoveredWins(count, funding.FaceValue, available)
+		// Older callers omit odds and must fund the entire submitted batch.
+		if (funding.WinProb == nil && covered < count) ||
+			(funding.WinProb != nil && !pm.BatchRiskAllowed(count, covered, funding.WinProb)) {
+			return ErrReceiptRisk
+		}
+	} else if count > 0 {
+		recipient = tickets[0].Recipient
 	}
 	if count > 0 {
 		if err := s.capacity(ctx, tx, recipient, count); err != nil {
 			return err
+		}
+	}
+	if funding != nil {
+		for _, ticket := range tickets {
+			if err := validStoredTicket(ticket); err != nil {
+				return err
+			}
+			if ticket.PayerAddress != payer || ticket.Recipient != recipient || ticket.RecipientRandHash != randHash ||
+				ticket.FaceValue.Cmp(funding.FaceValue) != 0 || (funding.WinProb != nil && ticket.WinProb.Cmp(funding.WinProb) != 0) {
+				return errors.New("winning ticket does not match receipt")
+			}
+		}
+		// Each winner has the quoted face value.
+		if len(tickets) > covered {
+			return ErrWinningPayout
 		}
 	}
 	for _, ticket := range tickets {

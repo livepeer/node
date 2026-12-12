@@ -313,14 +313,20 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	if deadline == nil || roundHash != expiration.CreationRoundBlockHash {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
-	if err := pm.ValidatePayerFunds(funds); err != nil {
+	validateFunds := pm.ValidatePayerFunds
+	if e.sizing != nil && funds.Reserve != nil && funds.Reserve.Sign() >= 0 {
+		// Admission handles confirmed zero reserve. Missing or invalid
+		// reserve observations fail funding validation.
+		validateFunds = pm.ValidatePayerDeposit
+	}
+	if err := validateFunds(funds); err != nil {
 		return ethcommon.Address{}, nil, paymentObservation{err, "rejected"}
 	}
 	deposit := funds.Deposit
 	if e.sizing != nil {
 		deposit = new(big.Int).Quo(deposit, big.NewInt(e.sizing.DepositMultiplier))
 	}
-	if funds.Reserve.Cmp(params.FaceValue) < 0 || deposit.Cmp(params.FaceValue) < 0 {
+	if deposit.Cmp(params.FaceValue) < 0 || (e.sizing == nil && funds.Reserve.Cmp(params.FaceValue) < 0) {
 		if e.store != nil && e.store.logger != nil {
 			e.store.logger.WarnContext(ctx, "orchestrator payer deposit or claimable reserve below ticket face value", "event", "payment", "operation", "receive", "outcome", "rejected", "payer", payer, "deposit", funds.Deposit, "claimable_reserve", funds.Reserve, "face_value", params.FaceValue)
 		}
@@ -356,8 +362,8 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// Store winning tickets before publishing in-memory replay guards and credit.
-	// The lock serializes receipt and accounting; failed batches change neither.
+	// Serialize the outcome and its replay guard. Only a committed batch
+	// earns credit; a rejected payout still reveals information about its nonces.
 	if e.sessions[manifest] != session {
 		return ethcommon.Address{}, nil, ErrMissingChallenge
 	}
@@ -377,14 +383,20 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 			return ethcommon.Address{}, nil, ErrInvalidPayment
 		}
 	}
-	balance := new(big.Rat).Add(session.balance, batchCredit)
 	var funding *redemption.ReceiptFunding
 	if e.sizing != nil {
 		funding = &redemption.ReceiptFunding{
-			Recipient: e.recipient, Reserve: funds.Reserve, FaceValue: params.FaceValue, BatchSize: len(payment.PayerParams),
+			Recipient: e.recipient, Reserve: funds.Reserve, FaceValue: params.FaceValue,
+			WinProb: params.WinProb, BatchSize: len(payment.PayerParams),
 		}
 	}
-	if err := e.store.storeWinningTickets(ctx, payer, params.RecipientRandHash, funds, winners, funding); err != nil {
+	err = e.store.storeWinningTickets(ctx, payer, params.RecipientRandHash, funds, winners, funding)
+	overflow := errors.Is(err, redemption.ErrWinningPayout)
+	if errors.Is(err, redemption.ErrReceiptRisk) {
+		e.metrics.Add("payment_collateral_rejections_total", 1, labels.With("reason", "batch_risk"))
+		return ethcommon.Address{}, nil, pm.ErrPayerUnavailable
+	}
+	if err != nil && !overflow {
 		return ethcommon.Address{}, nil, err
 	}
 	if previous == nil {
@@ -395,8 +407,13 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		previous.nonceSeen[nonce] = true
 	}
 	e.nonceCount += len(batchNonces)
-	session.balance, session.updated = balance, time.Now()
-	return payer, new(big.Rat).Set(balance), nil
+	if overflow {
+		e.metrics.Add("payment_collateral_rejections_total", 1, labels.With("reason", "winning_payout"))
+		return ethcommon.Address{}, nil, pm.ErrPayerUnavailable
+	}
+	session.balance.Add(session.balance, batchCredit)
+	session.updated = time.Now()
+	return payer, new(big.Rat).Set(session.balance), nil
 }
 
 func paymentExpiryInWindow(expiry, observedBlock, deadline *big.Int) bool {

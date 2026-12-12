@@ -898,3 +898,87 @@ func TestPaymentsAndReadinessUseObservedRecipient(t *testing.T) {
 	require.Equal(t, beforeNonces, e.nonceCount, "unavailable activity must not consume replay guards")
 	require.Zero(t, f.Stats().Calls["BondingManager.isActiveTranscoder"], "unknown state must refuse without a request-triggered retry")
 }
+
+func TestAdaptiveReceiptChecksActualBatchAndConsumesOverflowNonces(t *testing.T) {
+	legacy, chain, _, _ := newRecipientTestEngine(t)
+	e, err := NewAdaptivePaymentEngine(legacy.store, chain, legacy.recipient, big.NewInt(214), TicketSizing{
+		PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3,
+	})
+	require.NoError(t, err)
+	e.metrics = observability.New("orchestrator")
+	e.secret = [32]byte{37}
+	key, err := crypto.ToECDSA(ethcommon.LeftPadBytes([]byte{7}, 32))
+	require.NoError(t, err)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+
+	// Fix the quote's seed so the selected winning nonces are reproducible.
+	info := issueRecipientParams(t, e, key)
+	payment, _ := recipientPayment(t, key, info)
+	params, _, err := e.authenticatePayment(payment, info.Auth)
+	require.NoError(t, err)
+	params.Seed.SetInt64(1)
+	random := e.recipientRand("session", payer, params, info.Price)
+	info.TicketParams.Seed = params.Seed.Bytes()
+	info.TicketParams.RecipientRandHash = crypto.Keccak256(ethcommon.LeftPadBytes(random.Bytes(), 32))
+
+	var winners, losers []uint32
+	validator := pm.NewValidator(pm.DefaultSigVerifier{})
+	for nonce := uint32(1); nonce < 600 && (len(winners) < 3 || len(losers) < 10); nonce++ {
+		payment, _ := recipientPayment(t, key, info, nonce)
+		if validator.IsWinningTicket(pm.NewTicket(&params, params.ExpirationParams, payer, nonce), payment.PayerParams[0].Sig, random) {
+			winners = append(winners, nonce)
+		} else {
+			losers = append(losers, nonce)
+		}
+	}
+	require.GreaterOrEqual(t, len(winners), 3)
+	require.GreaterOrEqual(t, len(losers), 10)
+
+	server := &Server{payment: e}
+	submit := func(nonces ...uint32) int {
+		payment, segment := recipientPayment(t, key, info, nonces...)
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Livepeer-Payment", base64.StdEncoding.EncodeToString(wire.EncodePayment(payment)))
+		req.Header.Set("Livepeer-Segment", base64.StdEncoding.EncodeToString(wire.EncodeSegData(segment)))
+		w := httptest.NewRecorder()
+		_, ok := server.paidReceipt(w, req, "runner", priceInfo{Price: "9", Currency: "wei", Unit: "fixed"})
+		if ok {
+			return http.StatusOK
+		}
+		return w.Code
+	}
+
+	deposit, reserve := int64(1_000_000), int64(213)
+	chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+		funds.Deposit.SetInt64(deposit)
+		funds.Reserve.SetInt64(reserve)
+		return funds, nil
+	}
+	require.Equal(t, http.StatusBadRequest, submit(losers[0]))
+	reserve = 0
+	require.Equal(t, http.StatusBadRequest, submit(losers[0]))
+	deposit = 0
+	require.Equal(t, http.StatusBadRequest, submit(losers[0]))
+	deposit, reserve = 1_000_000, 428
+
+	// A larger batch fails the risk limits even when all tickets lose.
+	require.Equal(t, http.StatusBadRequest, submit(losers[:10]...))
+	requireNoRecipientCredit(t, e, payer)
+
+	// The five-ticket batch passes the risk check, but only two wins are funded.
+	require.Equal(t, http.StatusBadRequest, submit(append(winners[:3:3], losers[:2]...)...))
+	balance, err := e.Balance("session")
+	require.NoError(t, err)
+	require.Zero(t, balance.Sign())
+	count, err := e.store.WinningTicketCount(payer)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	require.Equal(t, 5, e.nonceCount)
+	require.EqualValues(t, 3, test.MetricSum(t, e.metrics.Registry, "payment_collateral_rejections_total", map[string]string{"reason": "batch_risk"}))
+	require.EqualValues(t, 1, test.MetricSum(t, e.metrics.Registry, "payment_collateral_rejections_total", map[string]string{"reason": "winning_payout"}))
+
+	reserve = 10_000
+	require.Equal(t, http.StatusForbidden, submit(winners[0], losers[2]))
+	require.Equal(t, http.StatusForbidden, submit(losers[0], losers[2]))
+	require.Equal(t, http.StatusOK, submit(losers[2]))
+}

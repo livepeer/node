@@ -20,7 +20,9 @@ var winProbabilityDivisors = func() []*big.Int {
 	return divisorsFromPrimes(primes)
 }()
 
-func exactTicketFace(ev *big.Rat, limit *big.Int, feeDivisors []*big.Int) *big.Int {
+// exactTicketFaces prepares a search for the largest face that can encode the
+// required EV exactly under a supplied cap.
+func exactTicketFaces(ev *big.Rat, feeDivisors []*big.Int) func(*big.Int) *big.Int {
 	// For EV a/b in lowest terms, face × encoded odds must equal a × (M/b),
 	// where M is maxWinProb. Split each face divisor across the two factors.
 	var remainder big.Int
@@ -34,27 +36,32 @@ func exactTicketFace(ev *big.Rat, limit *big.Int, feeDivisors []*big.Int) *big.I
 			oddsDivisors = append(oddsDivisors, divisor)
 		}
 	}
-	best := new(big.Int)
+	var faceDivisors []*big.Int
 	for _, divisor := range feeDivisors {
-		if divisor.Cmp(limit) > 0 {
-			break
-		}
-		if remainder.Mod(ev.Num(), divisor).Sign() != 0 {
-			continue
-		}
-		remaining := new(big.Int).Quo(limit, divisor)
-		index := sort.Search(len(oddsDivisors), func(i int) bool {
-			return oddsDivisors[i].Cmp(remaining) > 0
-		})
-		face := new(big.Int).Mul(divisor, oddsDivisors[index-1])
-		if face.Cmp(best) > 0 {
-			best = face
+		if remainder.Mod(ev.Num(), divisor).Sign() == 0 {
+			faceDivisors = append(faceDivisors, divisor)
 		}
 	}
-	if ev.Cmp(new(big.Rat).SetInt(best)) >= 0 {
-		return nil
+	return func(limit *big.Int) *big.Int {
+		best := new(big.Int)
+		for _, divisor := range faceDivisors {
+			if divisor.Cmp(limit) > 0 {
+				break
+			}
+			remaining := new(big.Int).Quo(limit, divisor)
+			index := sort.Search(len(oddsDivisors), func(i int) bool {
+				return oddsDivisors[i].Cmp(remaining) > 0
+			})
+			face := new(big.Int).Mul(divisor, oddsDivisors[index-1])
+			if face.Cmp(best) > 0 {
+				best = face
+			}
+		}
+		if ev.Cmp(new(big.Rat).SetInt(best)) >= 0 {
+			return nil
+		}
+		return best
 	}
-	return best
 }
 
 func divisorsFromPrimes(primes []*big.Int) []*big.Int {
