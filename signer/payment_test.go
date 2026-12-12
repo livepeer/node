@@ -186,7 +186,12 @@ func TestAdaptiveQuotesWithSigner(t *testing.T) {
 	open, err := s.preparePayment(t.Context(), "live", "live", live, paymentState{}, -1, now)
 	require.NoError(t, err)
 	require.Equal(t, 4, open.Usage.NumTickets)
-	chain.reserve = baseline // A single payout still fits, but the opening batch does not.
+	chain.reserve = baseline
+	oneBacked, err := s.preparePayment(t.Context(), "live", "live", live, paymentState{}, -1, now)
+	require.NoError(t, err)
+	require.Equal(t, 4, oneBacked.Usage.NumTickets)
+	require.True(t, pm.BatchRiskAllowed(oneBacked.Usage.NumTickets, 1, new(big.Int).SetBytes(live.TicketParams.WinProb)))
+	chain.reserve = baseline - 1 // A raw reserve below one payout still blocks the receipt.
 	require.ErrorIs(t, receive(open), pm.ErrPayerUnavailable)
 	chain.reserve = 1e16
 	require.NoError(t, receive(open))
@@ -209,7 +214,7 @@ func TestAdaptiveQuotesWithSigner(t *testing.T) {
 	require.NoError(t, err)
 	refreshed, err := engine.ChallengeInfo("live")
 	require.NoError(t, err)
-	require.Equal(t, int64(baseline/2)/int64(open.Usage.NumTickets), new(big.Int).SetBytes(refreshed.TicketParams.FaceValue).Int64())
+	require.Equal(t, int64(baseline/2), new(big.Int).SetBytes(refreshed.TicketParams.FaceValue).Int64())
 	draft, err := s.preparePayment(t.Context(), "live", "live", refreshed, open.State, 0, now.Add(5*time.Second))
 	require.NoError(t, err)
 	require.Equal(t, 1, draft.Usage.NumTickets, "the carried two seconds of credit pay part of the top-up")
