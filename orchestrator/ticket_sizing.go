@@ -91,70 +91,114 @@ func (s TicketSizing) ticketTerms(faceLimit, available *big.Int, price int64, un
 		meteredEV = new(big.Rat).Mul(fee, big.NewRat(s.MeteredTicketSeconds, 1))
 		fee.Mul(fee, big.NewRat(pm.InitialLivePaymentSeconds, 1))
 	}
-	// A batch's EV is strictly below its total face value.
+	// At or above the available collateral, a full batch cannot cover the
+	// fee with odds below 1. A partial batch would need odds at least k/n
+	// for k backed wins, which exceeds the overflow limit for every batch size.
 	if fee.Cmp(s.MaxBatchEV) > 0 || fee.Num().Cmp(available) >= 0 {
 		return nil, nil, errQuoteUnpayable
 	}
-	type exactQuote struct {
-		faceLimit *big.Int
-		ev        *big.Rat
-	}
-	var exactQuotes []exactQuote
 	minimumFace := big.NewInt(max(1, s.MinFaceValue))
-	for count := int64(1); count <= pm.MaxTicketBatchSize; count++ {
-		// Every ticket in the quoted batch may win.
-		face := minBigInt(faceLimit, new(big.Int).Quo(available, big.NewInt(count)))
-		if face.Cmp(minimumFace) < 0 {
-			break
-		}
-		tickets := big.NewRat(count, 1)
+	var feeDivisors []*big.Int
+	for count := 1; count <= pm.MaxTicketBatchSize; count++ {
+		tickets := big.NewRat(int64(count), 1)
 		requiredEV := new(big.Rat).Quo(fee, tickets)
 		limitEV := new(big.Rat).Quo(s.MaxBatchEV, tickets)
 		if s.MaxTicketEV.Cmp(limitEV) < 0 {
 			limitEV = s.MaxTicketEV
 		}
 		limit := requiredEV.Cmp(limitEV)
-		if limit > 0 {
+		if limit > 0 || (limit == 0 && new(big.Int).Mod(maxWinProb, requiredEV.Denom()).Sign() != 0) {
 			continue
 		}
-		if odds := selectTicketOdds(face, requiredEV, limitEV, meteredEV); odds != nil {
-			return face, odds, nil
-		}
-		if limit == 0 {
-			exactQuotes = append(exactQuotes, exactQuote{face, requiredEV})
-		}
-	}
-	// Prefer the funded baseline. At the ceiling, try a smaller face value
-	// that can encode the exact fee when every normal quote failed.
-	if len(exactQuotes) == 0 {
-		return nil, nil, errQuoteUnpayable
-	}
-	feeDivisors := divisorsFromPrimes(primeFactors(fee.Num()))
-	for _, quote := range exactQuotes {
-		face := exactTicketFace(quote.ev, quote.faceLimit, feeDivisors)
-		if face != nil && face.Cmp(minimumFace) >= 0 {
-			if odds := selectTicketOdds(face, quote.ev, quote.ev, meteredEV); odds != nil {
-				return face, odds, nil
+
+		var exactFace func(*big.Int) *big.Int
+		exactPrepared := false
+		for backing := 1; backing <= count; {
+			face := minBigInt(faceLimit, new(big.Int).Quo(available, big.NewInt(int64(backing))))
+			if face.Cmp(minimumFace) < 0 {
+				break
 			}
+			covered := pm.CoveredWins(count, face, available)
+			odds, round := selectTicketOdds(face, requiredEV, limitEV, meteredEV, count, covered)
+			if round && limit < 0 {
+				// A narrow EV interval can miss the odds grid at the largest
+				// face. Check nearby faces before falling back to exact EV.
+				// Bound the scan independently of the configured wei amounts.
+				const maxRoundingProbes = 32
+				probe := new(big.Int).Set(face)
+				one := big.NewInt(1)
+				for i := 0; i < maxRoundingProbes && round; i++ {
+					probe.Sub(probe, one)
+					if probe.Cmp(minimumFace) < 0 || pm.CoveredWins(count, probe, available) != covered {
+						break
+					}
+					odds, round = selectTicketOdds(probe, requiredEV, limitEV, meteredEV, count, covered)
+					if odds != nil {
+						face = probe
+					}
+				}
+			}
+			if round {
+				if !exactPrepared {
+					exactPrepared = true
+					if new(big.Int).Mod(maxWinProb, requiredEV.Denom()).Sign() == 0 {
+						if feeDivisors == nil {
+							feeDivisors = divisorsFromPrimes(primeFactors(fee.Num()))
+						}
+						exactFace = exactTicketFaces(requiredEV, feeDivisors)
+					}
+				}
+				if exactFace != nil {
+					if adjusted := exactFace(face); adjusted != nil && adjusted.Cmp(minimumFace) >= 0 &&
+						pm.CoveredWins(count, adjusted, available) == covered {
+						face = adjusted
+						odds, _ = selectTicketOdds(face, requiredEV, limitEV, meteredEV, count, covered)
+					}
+				}
+			}
+			if odds != nil {
+				params := pm.TicketParams{FaceValue: face, WinProb: odds}
+				actual, err := pm.RemoteBatchSize(params, fee, new(big.Rat))
+				if err == nil && actual <= count && pm.BatchRiskAllowed(actual, covered, odds) {
+					return face, odds, nil
+				}
+			}
+			// Smaller faces within this coverage require higher odds. A
+			// smaller exact face in the next tier competes with that tier's
+			// largest face on the next pass.
+			backing = covered + 1
 		}
 	}
 	return nil, nil, errQuoteUnpayable
 }
 
-func selectTicketOdds(face *big.Int, requiredEV, limitEV, meteredEV *big.Rat) *big.Int {
+// selectTicketOdds reports whether rounding leaves an empty range that a
+// smaller, exactly representable face may resolve.
+func selectTicketOdds(face *big.Int, requiredEV, limitEV, meteredEV *big.Rat, count, covered int) (*big.Int, bool) {
+	minOdds := ticketProbability(requiredEV, face, big.Ceil)
+	if !pm.BatchRiskAllowed(count, covered, minOdds) {
+		return nil, false
+	}
 	maxOdds := minBigInt(ticketProbability(limitEV, face, big.Floor), new(big.Int).Sub(maxWinProb, big.NewInt(1)))
 	if meteredEV != nil {
-		maxOdds = minBigInt(maxOdds, ticketProbability(meteredEV, face, big.Ceil))
+		cadenceOdds := ticketProbability(meteredEV, face, big.Ceil)
+		if minOdds.Cmp(cadenceOdds) > 0 {
+			// Both bounds round up. If they already differ by more than one,
+			// shrinking the face cannot bring them together.
+			return nil, new(big.Int).Sub(minOdds, cadenceOdds).BitLen() == 1
+		}
+		maxOdds = minBigInt(maxOdds, cadenceOdds)
 	}
-	minOdds := ticketProbability(requiredEV, face, big.Ceil)
 	if minOdds.Cmp(maxOdds) > 0 {
-		return nil
+		return nil, true
 	}
-	if meteredEV != nil {
-		// Aim for the cadence EV while fitting the full opening batch.
-		return maxOdds
+	if meteredEV == nil {
+		return minOdds, false
 	}
-	return minOdds
+	if pm.BatchRiskAllowed(count, covered, maxOdds) {
+		return maxOdds, false
+	}
+	return pm.BatchRiskOddsLimit(count, covered), false
 }
 
 func ticketProbability(ev *big.Rat, face *big.Int, rounding big.RoundingMode) *big.Int {

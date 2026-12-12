@@ -186,7 +186,7 @@ func serve(parent context.Context, p Params) error {
 		return fmt.Errorf("initialize signer contract bindings: %w", err)
 	}
 	chain := eth.PaymentChain{Contracts: contracts}
-	observer := eth.NewPaymentObserver(chain, p.Network == nodeconfig.Mainnet, ethcommon.Address{})
+	observer := eth.NewSignerPaymentObserver(chain, p.Network == nodeconfig.Mainnet)
 	service.metrics.PaymentObserver(observer, slog.With("component", "signer"))
 	chain.Observer = observer
 	service.SetPaymentChain(chain)
