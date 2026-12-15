@@ -55,7 +55,9 @@ go build ./...
 ```
 
 [CI](../.github/workflows/ci.yml) also runs Staticcheck and Govulncheck, provisions
-the SDK fixtures below, and saves test artifacts. Import boundaries are checked
+the SDK fixtures below, and saves test artifacts.
+[Vulnerability scan](../.github/workflows/security.yml) also runs Govulncheck on
+`main` every Monday and on manual dispatch. Import boundaries are checked
 by `TestImportLattice` in [cmd/livepeer/imports_test.go](../cmd/livepeer/imports_test.go).
 
 ## SDK integration fixtures
