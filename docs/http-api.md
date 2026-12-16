@@ -25,6 +25,9 @@ See [orchestrator setup](orchestrator.md), [signer setup](signer.md),
 | `POST /runner/{app_id}/session/{session_id}/stop` | Runner callback to release session | Scoped session callback token. |
 | `* /ai/trickle/{channel...}` | Generic channel traffic | Use the returned channel URL; see the [Trickle protocol](../trickle/README.md). |
 
+For ticket payment capacity errors and retries, see
+[orchestrator payment limits](orchestrator.md#enable-payments).
+
 SDK revisions and fixture setup are documented in
 [development](development.md#sdk-integration-fixtures).
 

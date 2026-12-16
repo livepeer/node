@@ -162,10 +162,9 @@ the account or read unrelated service credentials. RPC endpoints use normal
 system TLS trust. Historical hashes remain inspectable; manual retry cannot
 reopen a terminal ticket or displace a newer active transaction.
 
-In-memory control state is bounded: payment sessions have a 100,000-entry quota
-and 24-hour inactivity retention; ticket replay guards have a 1,000,000-nonce
-quota and are pruned at payment parameter expiry. Active session accounting keeps
-session activity current. Expiry is monotonic within a recipient lifetime so
+Payment sessions have a 100,000-entry quota and expire after 24 hours of inactivity.
+[Ticket replay records](orchestrator.md#enable-payments) have separate limits.
+Expiry is monotonic within a recipient lifetime so
 a backward chain observation cannot revive parameters after their replay guards
 are removed. Auth-token refresh never resets nonce tracking. Winning tickets
 and uncertain transactions are retained for audit/reconciliation, so back up

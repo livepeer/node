@@ -161,6 +161,13 @@ including for top-ups and batches with no winners. Node credits the batch after
 storing its winners. If the winning payouts exceed available collateral, the
 payment fails and its ticket nonces cannot be reused.
 
+Node keeps one replay record per quote that has consumed ticket nonces. Payments
+that need a new record return HTTP 503 if Node has 100,000 live records or HTTP
+429 if the payer has 1,000. Quotes with a record can still accept unused nonces
+at either limit. Records expire with their ticket parameters. Capacity rejections
+leave ticket nonces unused. Retry the payment once capacity frees and while its
+quote is valid. The retried payment still goes through the usual payment checks.
+
 Set `TicketFaceValue` high enough to cover typical redemption costs on your
 chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on
 a fixed Arbitrum redemption cost estimate of 0.000012 ETH and a 0.5% gas target.
