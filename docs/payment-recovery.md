@@ -163,9 +163,5 @@ system TLS trust. Historical hashes remain inspectable; manual retry cannot
 reopen a terminal ticket or displace a newer active transaction.
 
 Payment sessions have a 100,000-entry quota and expire after 24 hours of inactivity.
-[Ticket replay records](orchestrator.md#enable-payments) have separate limits.
-Expiry is monotonic within a recipient lifetime so
-a backward chain observation cannot revive parameters after their replay guards
-are removed. Auth-token refresh never resets nonce tracking. Winning tickets
-and uncertain transactions are retained for audit/reconciliation, so back up
-and monitor database disk use independently of these control-state quotas.
+Winning tickets and uncertain transactions are retained for reconciliation.
+Back up the payment database and monitor its disk use.
