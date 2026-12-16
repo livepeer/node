@@ -33,7 +33,7 @@ func TestQuoteFaceValueCaps(t *testing.T) {
 				funds.Deposit, funds.Reserve = big.NewInt(tt.deposit), big.NewInt(tt.reserve)
 				return funds, nil
 			}
-			_, face, _, err := engine.quoteTicket(t.Context(), common.HexToAddress("0x5678"), 10, "fixed")
+			_, face, _, err := engine.quoteTicket(t.Context(), common.HexToAddress("0x5678"), 10, "fixed", engine.sizing)
 			require.NoError(t, err)
 			require.Equal(t, big.NewInt(tt.face), face)
 		})

@@ -8,6 +8,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/livepeer/node/pm"
+	"github.com/livepeer/node/pm/wire"
 )
 
 // TicketSizing limits the exposure of ticket parameters quoted by the orchestrator.
@@ -43,8 +44,22 @@ func NewAdaptivePaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipien
 
 var errQuoteUnpayable = errors.New("quote cannot be paid within ticket EV and funding limits")
 
-func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, price int64, unit string) (pm.ChainSnapshot, *big.Int, *big.Int, error) {
-	if e.sizing == nil {
+func (s *TicketSizing) forPayer(limits wire.PayerEVLimits) *TicketSizing {
+	if s == nil || (limits.TicketEV == nil && limits.BatchEV == nil) {
+		return s
+	}
+	sizing := *s
+	if limits.TicketEV != nil && limits.TicketEV.Cmp(s.MaxTicketEV) < 0 {
+		sizing.MaxTicketEV = limits.TicketEV
+	}
+	if limits.BatchEV != nil && limits.BatchEV.Cmp(s.MaxBatchEV) < 0 {
+		sizing.MaxBatchEV = limits.BatchEV
+	}
+	return &sizing
+}
+
+func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, price int64, unit string, sizing *TicketSizing) (pm.ChainSnapshot, *big.Int, *big.Int, error) {
+	if sizing == nil {
 		snapshot, err := e.chain.Snapshot(ctx)
 		if err == nil {
 			err = e.observeSnapshot(snapshot)
@@ -68,11 +83,11 @@ func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, p
 	if available.Sign() <= 0 {
 		return pm.ChainSnapshot{}, nil, nil, pm.ErrPayerUnavailable
 	}
-	deposit := new(big.Int).Quo(funds.Deposit, big.NewInt(e.sizing.DepositMultiplier))
+	deposit := new(big.Int).Quo(funds.Deposit, big.NewInt(sizing.DepositMultiplier))
 	if deposit.Sign() <= 0 {
 		return pm.ChainSnapshot{}, nil, nil, pm.ErrPayerUnavailable
 	}
-	face, odds, err := e.sizing.ticketTerms(minBigInt(e.faceValue, deposit), available, price, unit)
+	face, odds, err := sizing.ticketTerms(minBigInt(e.faceValue, deposit), available, price, unit)
 	return funds.Snapshot, face, odds, err
 }
 
