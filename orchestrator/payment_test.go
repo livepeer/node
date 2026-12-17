@@ -780,6 +780,7 @@ func TestPayerMetadataQuotes(t *testing.T) {
 			w := open(tt.path, fmt.Sprintf("bev=%d", tt.fee-1))
 			require.Equal(t, http.StatusBadRequest, w.Code)
 			require.Contains(t, w.Body.String(), errQuoteUnpayable.Error())
+			require.Equal(t, readsBefore, fundingReads, "an unpayable quote skips the funding lookup")
 
 			_, legacyQuote := readChallenge(t, open(tt.path), http.StatusPaymentRequired)
 			_, loose := readChallenge(t, open(tt.path, "tev=1000&bev=1000"), http.StatusPaymentRequired)

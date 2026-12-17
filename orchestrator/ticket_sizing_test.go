@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,32 @@ import (
 	"github.com/livepeer/node/pm"
 	"github.com/stretchr/testify/require"
 )
+
+func TestQuoteChecksFeeLimitsBeforeFunding(t *testing.T) {
+	fundingErr := errors.New("funding lookup attempted")
+	chain := &recipientTestChain{funds: func(context.Context, pm.PayerFunds) (pm.PayerFunds, error) {
+		return pm.PayerFunds{}, fundingErr
+	}}
+	engine := &PaymentEngine{chain: chain}
+	for _, tc := range []struct {
+		name, unit    string
+		price         int64
+		ticket, batch *big.Rat
+		want          error
+	}{
+		{"above batch limit", "fixed", 100, big.NewRat(10, 1), big.NewRat(199, 2), errQuoteUnpayable},
+		{"at batch limit", "fixed", 100, big.NewRat(10, 1), big.NewRat(100, 1), fundingErr},
+		{"above 100 ticket limit", "seconds", 11, big.NewRat(109, 100), big.NewRat(200, 1), errQuoteUnpayable},
+		{"at 100 ticket limit", "seconds", 11, big.NewRat(11, 10), big.NewRat(200, 1), fundingErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := pm.PayerPolicy{MaxTicketEV: tc.ticket, MaxBatchEV: tc.batch, DepositMultiplier: 1}
+			sizing := &TicketSizing{PayerPolicy: policy, MeteredTicketSeconds: 3}
+			_, _, _, err := engine.quoteTicket(t.Context(), common.HexToAddress("0x5678"), tc.price, tc.unit, sizing)
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}
 
 func TestQuoteFaceValueCaps(t *testing.T) {
 	store, err := OpenRedeemerDB(filepath.Join(t.TempDir(), "tickets.sqlite"))

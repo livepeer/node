@@ -66,6 +66,11 @@ func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, p
 		}
 		return snapshot, e.faceValue, e.winProb, err
 	}
+	fee := openingPaymentFee(price, unit)
+	if fee.Cmp(sizing.MaxBatchEV) > 0 ||
+		fee.Cmp(new(big.Rat).Mul(sizing.MaxTicketEV, big.NewRat(pm.MaxTicketBatchSize, 1))) > 0 {
+		return pm.ChainSnapshot{}, nil, nil, errQuoteUnpayable
+	}
 	funds, err := e.chain.PayerFunds(ctx, payer, e.recipient)
 	if err != nil {
 		return pm.ChainSnapshot{}, nil, nil, err
@@ -98,13 +103,19 @@ func minBigInt(a, b *big.Int) *big.Int {
 	return b
 }
 
-func (s TicketSizing) ticketTerms(faceLimit, available *big.Int, price int64, unit string) (*big.Int, *big.Int, error) {
-	metered := unit == "seconds"
+func openingPaymentFee(price int64, unit string) *big.Rat {
 	fee := big.NewRat(price, 1)
-	var meteredEV *big.Rat
-	if metered {
-		meteredEV = new(big.Rat).Mul(fee, big.NewRat(s.MeteredTicketSeconds, 1))
+	if unit == "seconds" {
 		fee.Mul(fee, big.NewRat(pm.InitialLivePaymentSeconds, 1))
+	}
+	return fee
+}
+
+func (s TicketSizing) ticketTerms(faceLimit, available *big.Int, price int64, unit string) (*big.Int, *big.Int, error) {
+	fee := openingPaymentFee(price, unit)
+	var meteredEV *big.Rat
+	if unit == "seconds" {
+		meteredEV = new(big.Rat).Mul(big.NewRat(price, 1), big.NewRat(s.MeteredTicketSeconds, 1))
 	}
 	// At or above the available collateral, a full batch cannot cover the
 	// fee with odds below 1. A partial batch would need odds at least k/n
