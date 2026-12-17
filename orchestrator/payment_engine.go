@@ -275,6 +275,18 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	payer := ethcommon.BytesToAddress(payment.PayerAddress)
+	randHash := ethcommon.BytesToHash(payment.TicketParams.RecipientRandHash)
+	validBatch := len(payment.PayerParams) > 0 && len(payment.PayerParams) <= pm.MaxTicketBatchSize
+	var batchNonces ticketNonceBitmap
+	if validBatch {
+		for _, sp := range payment.PayerParams {
+			if len(sp.Sig) != 65 || !batchNonces.add(sp.TicketNonce) {
+				validBatch = false
+				break
+			}
+		}
+	}
+
 	e.mu.Lock()
 	session := e.sessions[manifest]
 	if session == nil {
@@ -282,23 +294,13 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		return ethcommon.Address{}, nil, ErrMissingChallenge
 	}
 	appMatches, payerMatches, price := session.appID == appID, session.payer == payer, session.price
-	e.mu.Unlock()
-	params, recipientRand, err := e.authenticatePayment(payment, segment.Auth)
-	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || len(payment.PayerParams) == 0 || len(payment.PayerParams) > pm.MaxTicketBatchSize {
-		return ethcommon.Address{}, nil, ErrInvalidPayment
-	}
-	var batchNonces ticketNonceBitmap
-	for _, sp := range payment.PayerParams {
-		if len(sp.Sig) != 65 || !batchNonces.add(sp.TicketNonce) {
-			return ethcommon.Address{}, nil, ErrInvalidPayment
-		}
-	}
-	randHash := params.RecipientRandHash
-	e.mu.Lock()
+	// The commitment from the header is only trusted after authentication.
 	previous := e.replayRecords[randHash]
 	replayed := previous != nil && previous.nonces.overlaps(&batchNonces)
 	e.mu.Unlock()
-	if replayed {
+
+	params, recipientRand, err := e.authenticatePayment(payment, segment.Auth)
+	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || !validBatch || replayed {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	flatten := append([]byte(manifest), make([]byte, 32)...)
