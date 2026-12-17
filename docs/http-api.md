@@ -159,6 +159,7 @@ Grants restrict outbound connections, not returned URLs. See
    `address` as `Livepeer-Payer-Address` and, when supplied, its `metadata` as
    `Livepeer-Payer-Metadata`. A single-shot upload can send an empty body for
    this request and send the upload with the paid retry.
+   The Livepeer Python Gateway SDK can do this automatically.
 3. Node returns HTTP 402 with a payment challenge. Pass its `payment_params` as
    `orchestrator` to `POST /generate-live-payment`. See
    [payment requests and responses](#payment-requests-and-responses).
