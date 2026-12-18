@@ -101,9 +101,10 @@ Use `now` to release when Node finishes proxying the response, `idle` to wait
 for `SessionIdleTimeout`, or a Go duration such as `10s` to set a collection
 window, capped at `SessionIdleTimeout`. When `SessionIdleTimeout` is zero, every
 valid signal acts as `now`. The first accepted signal sets a fixed window, which
-starts when proxying ends, even if the response is aborted. A later `now` can
-end the window when its own response finishes, up to the existing deadline.
-Clients can retry the result and fetch artifacts through the same app URL until then.
+starts when proxying ends, even if the response is aborted. During that window,
+`now` can release the reservation when its response finishes, up to the existing
+deadline. Clients can retry the result and fetch artifacts through the same app
+URL until release.
 At the deadline, Node cancels any remaining transfers and releases capacity.
 Clients can still use `/stop` to release earlier.
 

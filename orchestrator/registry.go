@@ -931,7 +931,7 @@ func (r *Registry) expireIdleLocked(id string, sess *session) bool {
 }
 
 // requestCompletion lets the first signal set the delay and an explicit now
-// shorten it. A previously armed deadline can still expire during that response.
+// shorten an active window. Its deadline can still expire during that response.
 func (r *Registry) requestCompletion(id string, sess *session, delay time.Duration, expedite bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -939,7 +939,7 @@ func (r *Registry) requestCompletion(id string, sess *session, delay time.Durati
 	if item == nil || item.Sessions[sess.ID] != sess || sess.identity.Mode != "persistent" {
 		return false
 	}
-	if sess.completionRequested && (!expedite || sess.completionImmediate) {
+	if sess.completionRequested && (!expedite || sess.completionImmediate || sess.completionDeadline.IsZero()) {
 		return false
 	}
 	sess.completionRequested = true

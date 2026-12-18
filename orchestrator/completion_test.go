@@ -352,6 +352,8 @@ func TestSessionCompletionCollectionAndCancellation(t *testing.T) {
 			switch r.URL.Path {
 			case "/result":
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{sessionCompleteHeader: {"10s"}}, Body: body}, nil
+			case "/early-now":
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{sessionCompleteHeader: {"now"}}, Body: http.NoBody}, nil
 			case "/repeat":
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{sessionCompleteHeader: {"idle"}}, Body: http.NoBody}, nil
 			case "/slow-artifact":
@@ -372,7 +374,7 @@ func TestSessionCompletionCollectionAndCancellation(t *testing.T) {
 		final := make(chan *httptest.ResponseRecorder, 1)
 		go func() { final <- get("/result") }()
 		synctest.Wait()
-		require.Equal(t, http.StatusOK, get("/repeat").Code)
+		require.Equal(t, http.StatusOK, get("/early-now").Code)
 		time.Sleep(time.Minute)
 		require.NoError(t, ctx.Err(), "collection clock starts when forwarding ends")
 		_, _, _, _, err = reg.Reserve("r")
