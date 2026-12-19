@@ -118,12 +118,14 @@ Signer, redeemer, reward caller, and orchestrators redeeming locally require the
 at startup; chain needs them for submissions and local signing. Credential
 changes require a restart or a new chain invocation.
 
-The signer account is the payer, supplying the TicketBroker deposit and reserve.
-For local redemption, the orchestrator's keystore account signs transactions and
-pays gas. Ticket payments credit `OrchestratorAddress`, which defaults to that
-account. The chain account must match the keystore account when signing.
-Multiple orchestrator processes may share a redemption key. Failed submissions
-are retried automatically.
+The signer account supplies the TicketBroker deposit and reserve. Onchain
+orchestrators set `OrchestratorAddress` to their registered public address
+for both local and remote redemption. With local redemption, a dedicated
+keystore account signs transactions and pays gas. The node checks that this
+account is separate from the recipient and is neither registered nor active
+as an orchestrator before unlocking it. Multiple orchestrator processes may
+share a redemption key. The chain CLI's account must match its keystore
+when signing.
 See [transaction recovery](payment-recovery.md).
 
 For remote redemption, configure wallet credentials and transaction options on
@@ -135,12 +137,14 @@ see [redeemer setup](redeemer.md#connect-an-orchestrator).
 
 ### Prepare a keystore
 
-Create an account without RPC access; choose a password path in an existing directory:
+Choose new keystore and password paths in an existing directory. Creating the
+account requires no RPC access.
 
 ```sh
 umask 077
 openssl rand -hex 32 | tr -d '\n' > /path/to/password
 livepeer chain account create \
+  --keystore-file /path/to/keystore.json \
   --keystore-password-file /path/to/password
 ```
 
