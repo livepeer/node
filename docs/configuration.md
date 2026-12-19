@@ -20,8 +20,8 @@ environment variable. An explicit config can set `Network` and `DataDir`.
 orchestrator's `redemptions` and `migrate` commands. The orchestrator service
 defaults to `offchain`. Arbitrum supplies chain, Controller, and ETH/USD feed
 defaults. Custom networks require explicit chain and Controller settings.
-Signers and onchain orchestrators also need a feed or fixed conversion rate.
-Onchain orchestrators must select an onchain network. RPC chain IDs are checked.
+Signers and on-chain orchestrators also need a feed or fixed conversion rate.
+On-chain orchestrators must select an on-chain network. RPC chain IDs are checked.
 
 Config and storage default to `~/.lpData/<network>/<component>`; accounts use
 `~/.lpData/<network>/keystore`. Explicit `DataDir` values are used directly and
@@ -32,7 +32,7 @@ Database filenames default to `payments.sqlite` (orchestrator), `tickets.sqlite`
 
 Without `--config`, commands load `<DataDir>/config.toml` if present. That file
 cannot set `DataDir`; its `Network` must match the flag/environment/default.
-An onchain orchestrator using config discovery therefore needs
+An on-chain orchestrator using config discovery therefore needs
 `--network arbitrum-one-mainnet`. Explicit configs must exist and determine the
 network before default directories are calculated.
 
@@ -118,7 +118,7 @@ Signer, redeemer, reward caller, and orchestrators redeeming locally require the
 at startup; chain needs them for submissions and local signing. Credential
 changes require a restart or a new chain invocation.
 
-The signer account supplies the TicketBroker deposit and reserve. Onchain
+The signer account supplies the TicketBroker deposit and reserve. On-chain
 orchestrators set `OrchestratorAddress` to their registered public address
 for both local and remote redemption. With local redemption, a dedicated
 keystore account signs transactions and pays gas. The node checks that this

@@ -35,8 +35,8 @@ import (
 type Params struct {
 	ConfigFile string `name:"config" configfile:"optional-default" basepath:"source" default:"config.toml" boa:"noconfig" descr:"Configuration file; empty disables discovery"`
 	nodeconfig.Settings
-	Account                   *ethcommon.Address `descr:"Dedicated local redemption wallet address"`
-	OrchestratorAddress       *ethcommon.Address `descr:"Registered public address receiving tickets, required for onchain redemption"`
+	Account                   *ethcommon.Address `descr:"Local redemption wallet address"`
+	OrchestratorAddress       *ethcommon.Address `descr:"Registered orchestrator address receiving tickets"`
 	ETHUSDFeed                *ethcommon.Address `name:"eth-usd-feed" descr:"ETH/USD oracle address, alternative to a fixed wei-per-usd rate"`
 	PriceMaxAge               time.Duration      `default:"2h" descr:"Maximum age of the oracle observation"`
 	Listen                    boa.HTTPBind       `default:"127.0.0.1:8935" descr:"Public HTTP listener"`
@@ -128,13 +128,13 @@ func (p Params) Validate() error {
 	}
 	if p.paymentsRequested() {
 		if p.Network == "offchain" {
-			return errors.New("onchain ticket redemption requires an explicit --network (or LIVEPEER_ORCHESTRATOR_NETWORK), e.g. '--network arbitrum-one-mainnet'")
+			return errors.New("on-chain ticket redemption requires an explicit --network (or LIVEPEER_ORCHESTRATOR_NETWORK), e.g. '--network arbitrum-one-mainnet'")
 		}
 		if p.OrchestratorAddress == nil || *p.OrchestratorAddress == (ethcommon.Address{}) {
-			return errors.New("onchain ticket redemption requires --orchestrator-address (OrchestratorAddress) set to your registered public address")
+			return errors.New("on-chain ticket redemption requires --orchestrator-address (OrchestratorAddress) set to your registered public address")
 		}
 		if p.RedeemerDB == "" || p.RPCURL == nil || p.ChainID == nil || p.Controller == nil || (p.WeiPerUSD == nil && p.ETHUSDFeed == nil) || p.TicketFaceValue == nil {
-			return errors.New("onchain ticket redemption requires --redeemer-db, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, and --ticket-face-value")
+			return errors.New("on-chain ticket redemption requires --redeemer-db, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, and --ticket-face-value")
 		}
 		if p.RedeemerURL != nil {
 			if _, err := redemption.RedeemerURL(p.RedeemerURL); err != nil {

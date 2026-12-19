@@ -2,7 +2,7 @@
 
 The orchestrator registers and advertises runners, reserves sessions, and
 forwards HTTP, SSE, WebSocket, and [Trickle](../trickle/README.md) traffic.
-It supports persistent sessions and single-shot requests in onchain or offchain mode.
+It supports persistent sessions and single-shot requests in on-chain or off-chain mode.
 
 Start with the [local example](../README.md#run-a-local-example). For deployment,
 copy the [configuration example](../configs/orchestrator/config.example.toml),
@@ -31,7 +31,7 @@ names such as `RunnerURL`, `HealthURL`, and `HealthCode`, plus optional
 until its first successful check; three consecutive failures release its sessions.
 
 `GET /discovery` lists this orchestrator's available runners; aggregate multiple
-orchestrators with [discovery](discovery.md). Offchain operation accepts quoted
+orchestrators with [discovery](discovery.md). Off-chain operation accepts quoted
 prices but advertises free service. Enable payments below to charge clients.
 
 ## Allow local and private destinations
@@ -121,29 +121,29 @@ Excluding the entire `Cookie` header still removes all cookies.
 
 ## Enable payments
 
-Select a `Network` such as `arbitrum-one-mainnet` and configure the settings
-below for onchain ticket redemption.
+The orchestrator defaults to off-chain mode. For Arbitrum One, set
+`Network = "arbitrum-one-mainnet"` in the file passed to `--config` or pass
+`--network arbitrum-one-mainnet`.
 
 - Set `OrchestratorAddress` / `--orchestrator-address` to the registered public
   address that receives ticket proceeds.
 - `RPCURLFile` or `LIVEPEER_ORCHESTRATOR_RPC_URL`: RPC credential.
-- `ChainID` and `Controller` for custom networks.
 - `TicketFaceValue`: baseline payout for a winning ticket in wei.
-- Exactly one conversion source: `WeiPerUSD` or `ETHUSDFeed` (Arbitrum supplies a feed).
 
-The payment database has a [default path](configuration.md); `RedeemerDB` /
-`--redeemer-db` overrides it.
+For a custom network, also set `ChainID`, `Controller`, and either `WeiPerUSD`
+or `ETHUSDFeed`. Set `RedeemerDB` / `--redeemer-db` to override the
+[default database path](configuration.md).
 
 Use a hardware wallet or Safe multisig for your registered orchestrator
 account and authorize a [reward caller](reward-caller.md) to claim rewards
 each round. Follow [Activate on Arbitrum](https://docs.livepeer.org/network/guides/orchestrator-activate)
 for registration.
 
-For local redemption, [create a dedicated keystore](configuration.md#prepare-a-keystore),
+For local redemption, [create a dedicated wallet](configuration.md#prepare-a-keystore),
 fund it with ETH for gas, and set `KeystoreFile` and `KeystorePasswordFile`.
 Startup rejects the recipient's keystore and any keystore whose address is
-registered or active as an orchestrator. Use a [remote redeemer](#use-a-remote-redeemer)
-to keep the gas key off the work machine.
+registered or active as an orchestrator. To keep the redemption wallet off the
+working machine, use a [remote redeemer](#use-a-remote-redeemer).
 
 The recipient must be active on the configured chain before accepting ticket
 payments. Runner prices use USD per hour for live work or USD per fixed request.
@@ -199,28 +199,16 @@ sessions retain their initial price.
 
 See [transaction recovery](payment-recovery.md#orchestrator-transaction-recovery)
 for timeouts, replacements and fee settings. Winning tickets wait until payment
-parameters expire before redemption exposes their randomness onchain. Only a
+parameters expire before redemption exposes their randomness on-chain. Only a
 successful, canonical, finalized receipt settles their liability.
 
 Challenges, balances, and replay guards live in memory. After a restart,
 clients open new sessions. Winning tickets and transaction identities survive in SQLite.
 See [payment recovery](payment-recovery.md) for backup and reconciliation.
 
-### Upgrade an existing onchain deployment
-
-Before upgrading, set `OrchestratorAddress` to your existing registered
-address. If you used that wallet for local redemption, create and fund a
-dedicated gas wallet and configure its keystore and password. Set `Account`
-to the new gas address if you use that setting. Keep the existing payment
-database. Move the original key off the work machine and keep its backup offline.
-
-After restarting, check `/readyz` on the metrics listener. On the block explorer,
-verify the first newly signed redemption uses the gas wallet as sender and
-credits the registered address. Previously signed transactions retain their sender.
-
 ## Resource limits
 
-Onchain `/readyz` returns 503 until payment dependencies and the redemption worker
+On-chain `/readyz` returns 503 until payment dependencies and the redemption worker
 are ready. See [metrics and operational events](metrics.md) for requirements,
 app/runner measurements, queue monitoring, and scrape/query examples.
 

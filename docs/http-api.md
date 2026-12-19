@@ -13,10 +13,10 @@ See [orchestrator setup](orchestrator.md), [signer setup](signer.md),
 | `POST /runners/heartbeat` | Register or reconcile dynamic runner | `Authorization` bootstrap credential on first call, runner-scoped heartbeat credential thereafter; JSON `runner_id`, `version`, `seq`, and `apps` snapshot; response includes interval, TTL, optional new credential, app reconciliation and `o2r`. |
 | `POST /runners/{runner_id}/unregister` | Remove dynamic runner | Scoped heartbeat credential. |
 | `GET /discovery` | Find available runners | JSON discovery entries with app, URL, mode, capacity and price. |
-| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; onchain mode first returns a [payment challenge](#payment-handshake-and-signer-identity). |
+| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; on-chain mode first returns a [payment challenge](#payment-handshake-and-signer-identity). |
 | `POST /apps/{app_id}/session/{session_id}/stop` | Stop client session | Session authorization and callback reconciliation. |
-| `POST /apps/{app_id}/session/{session_id}/payment` | Submit a ticket payment | Onchain only. |
-| `POST /refresh-payment` | Refresh ticket parameters for the same payer and manifest | Onchain only; JSON request with a payer address and `manifest_id`. |
+| `POST /apps/{app_id}/session/{session_id}/payment` | Submit a ticket payment | On-chain only. |
+| `POST /refresh-payment` | Refresh ticket parameters for the same payer and manifest | On-chain only; JSON request with a payer address and `manifest_id`. |
 | `* /apps/{app_id}/session/{session_id}/app/{app_path...}` | Persistent proxy | Preserve HTTP method, streaming, SSE and WebSocket semantics and Livepeer session headers. |
 | `* /apps/{app_id}/app/{app_path...}` | Single-shot proxy | Transient capacity-limited reservation; identical session/control headers and cancellation ownership. |
 | `POST /runner/{app_id}/session/{session_id}/channels` | Create generic trickle channels | Scoped session callback token; JSON `channels`. |
@@ -323,7 +323,7 @@ The redeemer accepts only valid winning tickets. After storing a ticket it
 returns `202` with `{"ticket_hash":"0x..."}`. Resubmitting the same ticket returns
 the same response, including when the redeemer's queue is full. JSON field
 order, address case, and another valid winning signature do not change identity.
-This response confirms storage, not onchain redemption.
+This response confirms storage. On-chain redemption happens separately.
 
 Invalid input or a mismatched chain/Controller returns `400`; a different
 `params_expiration_block` for an already stored ticket returns `409`. A full

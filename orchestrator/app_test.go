@@ -242,7 +242,7 @@ func TestOnchainHTTPStartup(t *testing.T) {
 				}
 				defer ready.Body.Close()
 				return ready.StatusCode == http.StatusOK
-			}, 7*time.Second, 20*time.Millisecond, "onchain readiness must become healthy after the first dependency and worker observations")
+			}, 7*time.Second, 20*time.Millisecond, "on-chain readiness must become healthy after the first dependency and worker observations")
 			response, err = client.Get(metricsURL + "/metrics")
 			require.NoError(t, err)
 			metrics, err := io.ReadAll(response.Body)
@@ -606,7 +606,7 @@ func TestValidationBeforeStartup(t *testing.T) {
 	}
 	db := filepath.Join(t.TempDir(), "payments.sqlite")
 	_, err := execute(t, "--redeemer-db", db)
-	require.ErrorContains(t, err, "onchain ticket redemption requires an explicit --network")
+	require.ErrorContains(t, err, "on-chain ticket redemption requires an explicit --network")
 	require.True(t, boa.IsUserInputError(err))
 	require.NoFileExists(t, db)
 	for _, tc := range []struct{ value, want string }{{"", "IP:port"}, {"0.0.0.0:8936", "unsafe@0.0.0.0:8936"}} {
@@ -618,7 +618,7 @@ func TestValidationBeforeStartup(t *testing.T) {
 	}
 
 	_, err = execute(t, "--orchestrator-address", "0x0000000000000000000000000000000000000001")
-	require.ErrorContains(t, err, "onchain ticket redemption requires an explicit --network")
+	require.ErrorContains(t, err, "on-chain ticket redemption requires an explicit --network")
 	_, err = execute(t, "--network", "test", "--orchestrator-address", "0x0000000000000000000000000000000000000000")
 	require.ErrorContains(t, err, "requires --orchestrator-address")
 	p := paymentKeystoreParams(t, "http://127.0.0.1:1")
@@ -840,7 +840,7 @@ func TestPaymentKeystoreFailuresBeforeStartup(t *testing.T) {
 		require.NotContains(t, err.Error(), "wrong-secret")
 		require.NoFileExists(t, p.RedeemerDB)
 		if paths[0] != "" || paths[1] != "" {
-			// Either path alone requests onchain redemption.
+			// Either path alone requests on-chain redemption.
 			p = Params{BootstrapSecret: "test", KeystoreFile: paths[0], KeystorePasswordFile: paths[1]}
 			require.ErrorContains(t, p.Validate(), "requires --orchestrator-address")
 		}

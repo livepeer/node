@@ -2,7 +2,7 @@
 
 SQLite preserves winning tickets and redemption transactions for
 [standalone redeemers](redeemer.md),
-[onchain orchestrators](orchestrator.md#enable-payments), and accounting events for
+[on-chain orchestrators](orchestrator.md#enable-payments), and accounting events for
 [Kafka-enabled signers](signer.md#kafka-accounting-and-budgets). Orchestrator
 sessions, payment parameters, balances, and replay guards are process-local;
 restarts rotate temporary keys and start fresh sessions. Stored winners remain
@@ -42,8 +42,7 @@ clearinghouse's accounting state independently of each signer's outbox.
 Keep the previous executable and config. [Install](../README.md#install) the new
 bundle in a separate directory, stop the affected service through its supervisor
 (Ctrl-C for foreground examples), wait for exit, and back up its current state.
-Startup applies pending migrations. Inspect them before starting and review
-[onchain wallet requirements](orchestrator.md#upgrade-an-existing-onchain-deployment).
+Startup applies pending migrations. Inspect them before starting.
 
 ```sh
 previous="$HOME/.local/share/livepeer/v1.0.4/bin/livepeer"
@@ -63,7 +62,7 @@ then check the previous binary against the **current** database:
 ```
 
 Use `signer` and its config for an enabled outbox; omit migration checks for
-offchain orchestrators or signers without Kafka. Restore the previous config
+off-chain orchestrators or signers without Kafka. Restore the previous config
 if it changed, keeping network/database paths consistent. Check release notes:
 migration status verifies history, not all application compatibility. Unknown
 versions or changed migration checksums block downgrade. `migrate down` destroys

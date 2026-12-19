@@ -156,7 +156,7 @@ Other useful starting conditions:
 
 - Failed collectors/dependencies or stale worker completion for one minute,
   allowing for the configured heartbeat cadence.
-- Positive feed validity timestamp earlier than `time()` when onchain payments are
+- Positive feed validity timestamp earlier than `time()` when on-chain payments are
   expected; fixed-rate deployments use zero.
 - Outbox age above five minutes with pending events, or publish failures with
   growing pending bytes. Storage failure/full capacity is more urgent because
@@ -168,7 +168,7 @@ Other useful starting conditions:
 
 ## Readiness, migration, and logs
 
-`/healthz` checks liveness. Onchain orchestrator `/readyz` requires writable payment
+`/healthz` checks liveness. On-chain orchestrator `/readyz` requires writable payment
 storage, chain access, an active recipient, valid pricing, and worker completion.
 Checks run at heartbeat cadence even with empty queues. Chain data refreshes
 every five seconds. On Arbitrum, L2 observations expire after 30 seconds and L1
@@ -176,7 +176,7 @@ height must advance within 60 seconds. One provider cannot prove absolute L1
 lag. Other dependency checks and worker completion expire after
 `max(60 seconds, 3 × HeartbeatInterval)`. Queue stalls and individual ticket
 errors remain separate signals.
-Offchain orchestrator/discovery readiness reports listener health.
+Off-chain orchestrator/discovery readiness reports listener health.
 Signer readiness requires chain access, positive deposit/total reserve, no
 withdrawal through the next round, fresh pricing, and healthy enabled outbox
 storage with capacity. Kafka connectivity alone is not required; recipient
