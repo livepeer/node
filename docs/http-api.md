@@ -35,6 +35,10 @@ snapshot. Mixing the two formats returns HTTP 400. Each snapshot entry has
 `version` is the runner SDK version; `apps[].version` is the application version.
 Capacity defaults to one; price units and currencies are trimmed and lowercased.
 
+Set `gpu.name` to the model name NVML reports, unchanged, for example
+`NVIDIA H100 80GB HBM3`. `nvidia-smi --query-gpu=name` prints the same name.
+Clients filter discovery by short names such as `H100`, which match it.
+
 Set `apps[].openapi_url` to a client-reachable absolute HTTP(S) URL for the app's
 OpenAPI JSON document. Single-app heartbeats use top-level `openapi_url`.
 To clear the link in a later heartbeat, omit the field or send `null` or an empty string.
@@ -119,12 +123,21 @@ it too. Equal timestamps keep source and entry order.
 
 `GET /discover-orchestrators` returns cached runner inventories.
 
-After [deduplicating runners](#discovery-http), the signer matches `app` and GPU
-name (`gpu`) case-insensitively. It matches `orchestrator` against the advertised Ethereum
-address case-insensitively, including the `0x` prefix. A match can use any of a
-filter's repeated values and must satisfy all supplied filters. An `orchestrator`
-filter excludes entries without an address. Empty or invalid values match no
-address.
+After [deduplicating runners](#discovery-http), the signer matches `app`
+case-insensitively, and `orchestrator` against the advertised Ethereum address
+case-insensitively, including the `0x` prefix. A match can use any of a filter's
+repeated values and must satisfy all supplied filters. An `orchestrator` filter
+excludes entries without an address. Empty or invalid values match no address.
+
+A `gpu` filter matches a GPU name that equals it in any case, or that contains
+the filter's words in order and next to each other. Words are runs of letters and
+digits, compared case-insensitively. `H100` and `h100 80gb` match
+`NVIDIA H100 80GB HBM3`; `H10`, `80`, `H100 PCIe` and `80GB H100` do not. A
+filter also returns variants, so `RTX 3060` matches `NVIDIA GeForce RTX 3060 Ti`.
+Check the returned `gpu.name` or `gpu.vram_mb` to narrow further. Names and
+filters longer than 256 bytes or with more than 16 words match only exactly. An
+empty `gpu` value matches runners without a GPU name.
+
 `caps` and payment price ceilings do not apply.
 Results contain `address`, matching `runners`, and `last_seen`, the successful
 poll time of the cached source in UTC. A usable cache with no matches yields HTTP

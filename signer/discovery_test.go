@@ -126,6 +126,9 @@ func TestSignerDiscovery(t *testing.T) {
 		{[]string{"good"}, "app=cpu", 200, []string{"cpu"}},
 		{[]string{"good"}, "app=retained&gpu=L40S", 200, nil},
 		{[]string{"good"}, "app=cpu&gpu=H100", 200, nil},
+		{[]string{"good"}, "gpu=%20h100,", 200, []string{"retained"}},
+		{[]string{"good"}, "gpu=H100%20PCIe&gpu=H10", 200, nil},
+		{[]string{"good"}, "gpu=", 200, []string{"cpu"}},
 		{[]string{"legacy", "other", "good"}, "orchestrator=" + recipient, 200, []string{"retained", "cpu"}},
 		{[]string{"stale", "good"}, "orchestrator=" + recipient, 200, []string{"retained", "cpu"}},
 		{[]string{"stale", "good"}, "orchestrator=" + otherRecipient, 200, nil},
@@ -306,4 +309,57 @@ func TestSignerDiscoveryFreshnessMerge(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 	require.Len(t, result, 1)
 	require.Equal(t, "https://owner-old.example", result[0].Address)
+}
+
+func TestGPUFilterMatchesDriverNames(t *testing.T) {
+	// Only the limits stop these from matching by words.
+	many := make([]string, 4000)
+	for i := range many {
+		many[i] = strings.Repeat("a ", i%maxGPUWords) + "b"
+	}
+	require.False(t, newGPUQuery(many).matches(strings.Repeat("a ", 2000)+"b"))
+	require.False(t, newGPUQuery([]string{"H100" + strings.Repeat(" ", maxGPUName)}).matches("NVIDIA H100"))
+	// The longest filter sets the run limit, but any filter can match.
+	require.True(t, newGPUQuery([]string{"a b c d e", "hbm3"}).matches("NVIDIA H100 80GB HBM3"))
+
+	for _, test := range []struct {
+		name, filter string
+		match        bool
+	}{
+		{"NVIDIA H100 80GB HBM3", "H100", true},
+		{"NVIDIA H100 80GB HBM3", "nvidia h100 80gb hbm3", true},
+		{"NVIDIA H100 80GB HBM3", "H100 80GB", true},
+		{"NVIDIA A100-SXM4-80GB", "A100", true},
+		{"NVIDIA A100-SXM4-80GB", "a100 sxm4", true},
+		{"NVIDIA GeForce RTX 4090", "RTX 4090", true},
+		{"NVIDIA GeForce RTX 4090", "GeForce RTX 4090", true},
+		{"NVIDIA GeForce RTX 3060 Ti", "RTX 3060", true},
+		{"NVIDIA A100-SXM4-40GB MIG 1g.5gb", "mig 1g 5gb", true},
+		{"NVIDIA RTX A6000", "A6000", true},
+		{"Tesla T4", "T4", true},
+		{"H100", "h100", true},
+		{"", "", true},
+		{"NVIDIA A100-SXM4-80GB", "A10", false},
+		{"NVIDIA L40S", "L4", false},
+		{"NVIDIA H100 80GB HBM3", "H100 PCIe", false},
+		{"NVIDIA H100 80GB HBM3", "80GB H100", false},
+		{"NVIDIA H100", "H100 80GB", false},
+		{"NVIDIA GH200 480GB", "H200", false},
+		{"NVIDIA H100", "", false},
+		{"NVIDIA H100", " - ", false},
+		{"", "H100", false},
+		{"NVIDIA GeForce RTX 4090", "RTX4090", false},
+		{"NVIDIA H100 80GB HBM3", "80", false},
+		{"NVIDIA H100 ΣΑΣ", "h100 σας", true},
+		{"İ100", "i100", false},
+		{"Tesla K80", "\u212a80", true},
+		{strings.Repeat("a ", maxGPUWords-1) + "H100", "H100", true},
+		{"H100 " + strings.Repeat("x", maxGPUName-5), "H100", true},
+		{"H100 " + strings.Repeat("x", maxGPUName), "h100 " + strings.Repeat("X", maxGPUName), true},
+		{strings.Repeat("a ", 16) + "H100", "H100", false},
+		{"H100 " + strings.Repeat("x", maxGPUName), "H100", false},
+		{"H100", "H100 " + strings.Repeat("a ", maxGPUWords), false},
+	} {
+		require.Equal(t, test.match, newGPUQuery([]string{test.filter}).matches(test.name), "%q matching %q", test.filter, test.name)
+	}
 }

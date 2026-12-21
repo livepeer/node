@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/felixge/httpsnoop"
@@ -278,7 +279,7 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 	}
 	query, queryErr := url.ParseQuery(r.URL.RawQuery)
 	appFilter := query["app"]
-	gpuFilter := query["gpu"]
+	gpuFilter := newGPUQuery(query["gpu"])
 	orchestratorFilter, filterByOrchestrator := query["orchestrator"]
 	if queryErr != nil && !filterByOrchestrator {
 		// ParseQuery drops malformed values, so recover whether the filter was supplied.
@@ -318,9 +319,7 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 			if runner.GPU != nil {
 				name = strings.TrimSpace(runner.GPU.Name)
 			}
-			if len(gpuFilter) > 0 && !slices.ContainsFunc(gpuFilter, func(gpu string) bool {
-				return strings.EqualFold(name, gpu)
-			}) {
+			if len(gpuFilter.values) > 0 && !gpuFilter.matches(name) {
 				continue
 			}
 			filtered = append(filtered, runner)
@@ -333,6 +332,91 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// maxGPUWords and maxGPUName bound word matching, so a long name or filter can
+// only match exactly and each runner costs a bounded number of lookups.
+const (
+	maxGPUWords = 16
+	maxGPUName  = 256
+)
+
+// gpuQuery holds a request's gpu filter values.
+type gpuQuery struct {
+	values []string
+	// words holds each value's case-folded words joined by single spaces, and
+	// most is the largest number of words in one value.
+	words map[string]bool
+	most  int
+}
+
+func newGPUQuery(values []string) gpuQuery {
+	q := gpuQuery{values: values, words: map[string]bool{}}
+	for _, value := range values {
+		if key, n := gpuKey(value); n > 0 {
+			q.words[key] = true
+			q.most = max(q.most, n)
+		}
+	}
+	return q
+}
+
+// gpuKey splits a GPU name into runs of letters and digits and folds their case
+// as strings.EqualFold does, so "NVIDIA A100-SXM4-80GB" and "nvidia a100 sxm4
+// 80gb" have the same key. It returns no words for a name without any, or one
+// too long to match by words.
+func gpuKey(name string) (string, int) {
+	if len(name) > maxGPUName {
+		return "", 0
+	}
+	// Split before folding: some letters fold to non-letters, such as iota to U+0345.
+	words := strings.FieldsFunc(name, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if len(words) > maxGPUWords {
+		return "", 0
+	}
+	return strings.Map(foldRune, strings.Join(words, " ")), len(words)
+}
+
+// foldRune maps a rune to the smallest rune that strings.EqualFold treats as equal.
+func foldRune(r rune) rune {
+	least := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		least = min(least, f)
+	}
+	return least
+}
+
+// matches reports whether a filter value selects an advertised GPU name. A value
+// matches the same name in any case, or a name that contains the value's words
+// in order and next to each other, ignoring case and punctuation. So "H100"
+// selects "NVIDIA H100 80GB HBM3" but not "GH100" or "A100".
+func (q gpuQuery) matches(name string) bool {
+	if slices.ContainsFunc(q.values, func(value string) bool { return strings.EqualFold(name, value) }) {
+		return true
+	}
+	if len(q.words) == 0 {
+		return false
+	}
+	key, n := gpuKey(name)
+	if n == 0 {
+		return false
+	}
+	// Look up every run of consecutive words in the name.
+	starts, ends := []int{0}, []int{}
+	for i := range len(key) {
+		if key[i] == ' ' {
+			ends, starts = append(ends, i), append(starts, i+1)
+		}
+	}
+	ends = append(ends, len(key))
+	for i, start := range starts {
+		for _, end := range ends[i:min(i+q.most, len(ends))] {
+			if q.words[key[start:end]] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func randomStateID() string {
