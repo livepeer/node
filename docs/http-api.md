@@ -36,7 +36,8 @@ snapshot. Mixing the two formats returns HTTP 400. Each snapshot entry has
 Capacity defaults to one; price units and currencies are trimmed and lowercased.
 
 Set `gpu.name` to the model name NVML reports, unchanged, for example
-`NVIDIA H100 80GB HBM3`. `nvidia-smi --query-gpu=name` prints the same name.
+`NVIDIA H100 80GB HBM3`. `nvidia-smi --query-gpu=name --format=csv,noheader`
+prints the same name.
 Clients filter discovery by short names such as `H100`, which match it.
 
 Set `apps[].openapi_url` to a client-reachable absolute HTTP(S) URL for the app's
