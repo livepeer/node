@@ -142,6 +142,8 @@ func captureSignerLogs(t *testing.T) *bytes.Buffer {
 
 func TestFixedPaymentAndSignedStateContinuation(t *testing.T) {
 	s, info := testService(t)
+	info.Address = ethcommon.HexToAddress("0x5678").Bytes()
+	info.Transcoder += "/payment?region=us-east"
 	require.NoError(t, s.pricePolicy.setRate(big.NewRat(8, 1), time.Time{}))
 	var logs bytes.Buffer
 	previous := slog.Default()
@@ -156,7 +158,7 @@ func TestFixedPaymentAndSignedStateContinuation(t *testing.T) {
 	require.Contains(t, log, " num_tickets=1 ")
 	require.Contains(t, log, " fee_usd=1.25 ")
 	require.Contains(t, log, " orch_address="+ethcommon.BytesToAddress(info.TicketParams.Recipient).Hex()+" ")
-	require.Contains(t, log, " orch_url="+info.Transcoder+" ")
+	require.Contains(t, log, fmt.Sprintf(" orch_url=%q ", info.Transcoder))
 	var first paymentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
 	require.Contains(t, string(first.State.State), `"SenderNonce":1`)
