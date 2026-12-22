@@ -144,7 +144,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Resolve only known routes before admission so rejected application work is
 	// attributed without turning attacker-supplied runner IDs into label values.
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if pattern != "" && len(parts) >= 3 && parts[0] == "apps" {
+	if proxyID == "" && pattern != "" && len(parts) >= 3 && parts[0] == "apps" {
 		if parts[2] == "app" {
 			observability.App(r, s.registry.identity(parts[1], ""))
 		} else if len(parts) >= 5 && parts[2] == "session" && parts[4] == "app" {
@@ -541,9 +541,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 		kind = "session_proxy"
 	}
 	logger := s.logger.With("app_id", appID, "session_id", sid)
-	state := observability.State(r)
-	if state != nil {
+	if state := observability.State(r); state != nil {
 		logger = logger.With("runner_id", state.Identity.Runner)
+		state.SessionID = sid
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -568,9 +568,6 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 				return nil, errSessionNotFound
 			}
 			admitted = sess
-			if state != nil {
-				state.SessionID = sess.ID
-			}
 			stop := context.AfterFunc(sess.ctx, func() {
 				if stopped, ok := context.Cause(sess.ctx).(runnerStopped); ok {
 					// Let the runner finish sending its stop response.
