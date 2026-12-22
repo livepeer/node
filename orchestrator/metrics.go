@@ -37,6 +37,36 @@ func (r *Registry) runnerEvent(id string, item *app, event string) {
 	}
 }
 
+type appFailureWindow struct {
+	until      time.Time
+	logged     int
+	suppressed int
+}
+
+// Keep up to three session samples per runner per minute. Report the discarded
+// count on the first logged failure after the window ends.
+func (r *Registry) sampleAppFailure(runnerID string) (int, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	owner := r.runners[runnerID]
+	if owner == nil {
+		return 0, false
+	}
+	window := &owner.appFailures
+	now := time.Now()
+	if !now.Before(window.until) {
+		suppressed := window.suppressed
+		*window = appFailureWindow{until: now.Add(time.Minute), logged: 1}
+		return suppressed, true
+	}
+	if window.logged >= 3 {
+		window.suppressed++
+		return 0, false
+	}
+	window.logged++
+	return 0, true
+}
+
 func (r *Registry) collectMetrics(emit observability.Emit) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -15,6 +16,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -317,6 +320,93 @@ func TestApplicationMetricsAndInventory(t *testing.T) {
 	require.Equal(t, "model", registry.identity("runner", sid).App)
 	registry.ReleaseBySession(sid)
 	require.EqualValues(t, 4, test.MetricSum(t, registry.metrics.Registry, "session_ends_total", map[string]string{"app": "model"}))
+}
+
+func TestAppServerErrorEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const upstream = "http://127.0.0.1:1"
+		registry, node := reviewServer(t, upstream)
+		defer node.Close()
+		registry.ttl = 2 * time.Minute
+		var logs bytes.Buffer
+		node.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		heartbeat := heartbeatRequest{RunnerID: "worker", Apps: []appRequest{
+			{ID: "one", App: "first-model", Mode: "single-shot", RunnerURL: upstream},
+			{ID: "two", App: "second-model", Proxy: true, RunnerURL: upstream},
+		}}
+		registered, _, err := registry.Heartbeat(heartbeat, "bootstrap")
+		require.NoError(t, err)
+		_, _, err = registry.Heartbeat(heartbeat, registered.HeartbeatSecret)
+		require.NoError(t, err)
+		require.NoError(t, registry.AddStatic(StaticRunner{ID: "other", App: "other-model", Mode: "single-shot", RunnerURL: upstream}))
+		sessionID, proxyURL, _, _, err := registry.Reserve("two")
+		require.NoError(t, err)
+
+		var upstreamSession string
+		node.runnerTransport.RegisterProtocol("http", roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamSession = r.Header.Get("Livepeer-Session-Id")
+			response := &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}
+			switch r.URL.Path {
+			case "/rejected":
+				response.StatusCode = http.StatusBadRequest
+			case "/transport":
+				return nil, errors.New("upstream unavailable")
+			case "/broken-body":
+				response.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+			}
+			return response, nil
+		}))
+		call := func(path string, status int) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			node.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
+			require.Equal(t, status, w.Code)
+		}
+		nextEvent := func() map[string]any {
+			t.Helper()
+			line, err := logs.ReadBytes('\n')
+			require.NoError(t, err)
+			var event map[string]any
+			require.NoError(t, json.Unmarshal(line, &event))
+			return event
+		}
+
+		call("/apps/one/app/rejected", http.StatusBadRequest)
+		require.Empty(t, logs.String())
+		call("/apps/one/app/transport", http.StatusBadGateway)
+		require.Equal(t, "upstream_failure", nextEvent()["error_kind"])
+		call("/apps/one/app/broken-body", http.StatusBadGateway)
+		require.Equal(t, "proxy_stream", nextEvent()["event"])
+		for logs.Len() > 0 {
+			require.Equal(t, "proxy_stream", nextEvent()["event"])
+		}
+
+		call("/apps/one/app", http.StatusBadGateway)
+		require.NotEmpty(t, upstreamSession)
+		first := nextEvent()
+		delete(first, "time")
+		require.Equal(t, map[string]any{
+			"level": "WARN", "msg": "app call failed", "event": "proxy_failed", "operation": "proxy",
+			"outcome": "error", "error_kind": "http_5xx", "status": float64(http.StatusBadGateway),
+			"app": "first-model", "app_id": "one", "runner_id": "worker", "session_id": upstreamSession,
+			"suppressed": float64(0),
+		}, first)
+		for range 2 {
+			call(proxyURL, http.StatusBadGateway)
+			require.Equal(t, sessionID, nextEvent()["session_id"])
+		}
+		for range 2 {
+			call(proxyURL, http.StatusBadGateway)
+		}
+		require.Empty(t, logs.String())
+		call("/apps/other/app", http.StatusBadGateway)
+		require.Equal(t, "other", nextEvent()["runner_id"])
+		time.Sleep(time.Minute)
+		call(proxyURL, http.StatusBadGateway)
+		require.EqualValues(t, 2, nextEvent()["suppressed"])
+		require.Empty(t, logs.String())
+		require.EqualValues(t, 6, test.MetricSum(t, registry.metrics.Registry, "app_calls_total", map[string]string{"runner_id": "worker", "outcome": "error"}))
+	})
 }
 
 func TestPaidDependencyObservationsRecover(t *testing.T) {

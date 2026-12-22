@@ -96,7 +96,15 @@ func NewServer(registry *Registry, runnerPolicy, proxyPolicy destination.Policy,
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.registry.metrics.HTTP(w, r, s.serveHTTP)
+	call := s.registry.metrics.HTTP(w, r, s.serveHTTP)
+	if call.App && call.Outcome == "error" && call.StatusCode() >= 500 {
+		identity := call.Identity
+		if suppressed, logFailure := s.registry.sampleAppFailure(identity.Runner); logFailure {
+			s.logger.Warn("app call failed", "event", "proxy_failed", "operation", "proxy", "outcome", call.Outcome,
+				"error_kind", "http_5xx", "status", call.StatusCode(), "app", identity.App, "app_id", identity.AppID,
+				"runner_id", identity.Runner, "session_id", call.SessionID, "suppressed", suppressed)
+		}
+	}
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -533,7 +541,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 		kind = "session_proxy"
 	}
 	logger := s.logger.With("app_id", appID, "session_id", sid)
-	if state := observability.State(r); state != nil {
+	state := observability.State(r)
+	if state != nil {
 		logger = logger.With("runner_id", state.Identity.Runner)
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -559,6 +568,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 				return nil, errSessionNotFound
 			}
 			admitted = sess
+			if state != nil {
+				state.SessionID = sess.ID
+			}
 			stop := context.AfterFunc(sess.ctx, func() {
 				if stopped, ok := context.Cause(sess.ctx).(runnerStopped); ok {
 					// Let the runner finish sending its stop response.

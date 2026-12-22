@@ -160,6 +160,7 @@ type runner struct {
 	Static, Confirmed       bool
 	Seq                     *uint64
 	Apps                    map[string]*app
+	appFailures             appFailureWindow
 }
 
 type seqConflict uint64
