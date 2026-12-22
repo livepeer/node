@@ -23,6 +23,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/livepeer/node/destination"
 	"github.com/livepeer/node/eth"
@@ -288,6 +289,11 @@ func TestHashBackfillPreservesAlternativeSignature(t *testing.T) {
 	signAlternativeTicket(t, ticket, key)
 	require.NotEqual(t, original, ticket.Sig)
 	require.NoError(t, s.StoreWinningTicket(ticket))
+	tx, err := types.SignTx(types.NewTx(&types.LegacyTx{Gas: 21000, GasPrice: big.NewInt(1)}), types.LatestSignerForChainID(big.NewInt(1)), key)
+	require.NoError(t, err)
+	identity, err := signedIdentity(tx)
+	require.NoError(t, err)
+	require.NoError(t, s.RecordPrepared(t.Context(), ticket, identity))
 	_, err = s.db.Exec("UPDATE winning_tickets SET ticket_hash=NULL")
 	require.NoError(t, err)
 	_, err = s.db.Exec("DELETE FROM ticket_state")
@@ -301,6 +307,10 @@ func TestHashBackfillPreservesAlternativeSignature(t *testing.T) {
 	require.Equal(t, 1, identities)
 	require.NoError(t, s.Bind(t.Context(), Binding{"1", common.HexToAddress("0x1000"), "orchestrator", "chain"}, DefaultLimits, nil))
 	require.NoError(t, s.Admit(t.Context(), ticket))
+	funds := pm.PayerFunds{Deposit: ticket.FaceValue, Reserve: new(big.Int).Mul(ticket.FaceValue, big.NewInt(2))}
+	available, err := s.AvailableCollateral(t.Context(), ticket.PayerAddress, ticket.Recipient, funds)
+	require.NoError(t, err)
+	require.Equal(t, ticket.FaceValue, available, "the active alias contributes one payout to the reserve cap")
 }
 
 func TestRemoteDeliveryLostAcknowledgmentAndKeylessSettlement(t *testing.T) {
@@ -352,6 +362,10 @@ func TestRemoteDeliveryLostAcknowledgmentAndKeylessSettlement(t *testing.T) {
 			require.NoError(t, err)
 			defer s.Close()
 			require.NoError(t, s.Bind(t.Context(), b, DefaultLimits, nil))
+			funds := pm.PayerFunds{Deposit: ticket.FaceValue, Reserve: new(big.Int).Mul(ticket.FaceValue, big.NewInt(2)), Snapshot: f.CollateralSnapshot()}
+			available, err := s.AvailableCollateral(t.Context(), ticket.PayerAddress, ticket.Recipient, funds)
+			require.NoError(t, err)
+			require.Equal(t, ticket.FaceValue, available, "a possibly delivered handoff stays in flight after restart")
 			_, err = s.db.Exec("UPDATE ticket_state SET next_attempt=0")
 			require.NoError(t, err)
 			worker, err = NewWorker(s, chain, remote)

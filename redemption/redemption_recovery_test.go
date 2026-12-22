@@ -1005,6 +1005,7 @@ func TestRedemptionCallbackObservations(t *testing.T) {
 
 func TestCollateralWatermarkSurvivesSettlementAndRestart(t *testing.T) {
 	f, store, ticket, _, _ := newRecoveryTest(t, 243)
+	require.NoError(t, store.delivery(t.Context(), ticket, "acknowledged", 0))
 	captured := f.CollateralSnapshot()
 	settled := eth.ChainSnapshot{Number: new(big.Int).Add(captured.Number, big.NewInt(1)), BlockHash: common.HexToHash("0x101")}
 	next := nextRecoveryTicket(ticket, 244)

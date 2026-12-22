@@ -13,7 +13,7 @@ See [orchestrator setup](orchestrator.md), [signer setup](signer.md),
 | `POST /runners/heartbeat` | Register or reconcile dynamic runner | `Authorization` bootstrap credential on first call, runner-scoped heartbeat credential thereafter; JSON `runner_id`, `version`, `seq`, and `apps` snapshot; response includes interval, TTL, optional new credential, app reconciliation and `o2r`. |
 | `POST /runners/{runner_id}/unregister` | Remove dynamic runner | Scoped heartbeat credential. |
 | `GET /discovery` | Find available runners | JSON discovery entries with app, URL, mode, capacity and price. |
-| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; paid mode may first return a payment challenge. |
+| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; on-chain mode first returns a [payment challenge](#payment-handshake-and-signer-identity). |
 | `POST /apps/{app_id}/session/{session_id}/stop` | Stop client session | Session authorization and callback reconciliation. |
 | `POST /apps/{app_id}/session/{session_id}/payment` | Submit a ticket payment | On-chain only. |
 | `POST /refresh-payment` | Refresh ticket parameters for the same payer and manifest | On-chain only; JSON request with a payer address and `manifest_id`. |
@@ -34,6 +34,11 @@ snapshot. Mixing the two formats returns HTTP 400. Each snapshot entry has
 `price_info`, `status`, `metadata`, `gpu`, and `session_ids` as needed. Top-level
 `version` is the runner SDK version; `apps[].version` is the application version.
 Capacity defaults to one; price units and currencies are trimmed and lowercased.
+
+Set `gpu.name` to the model name NVML reports, unchanged, for example
+`NVIDIA H100 80GB HBM3`. `nvidia-smi --query-gpu=name --format=csv,noheader`
+prints the same name.
+Clients filter discovery by short names such as `H100`, which match it.
 
 Set `apps[].openapi_url` to a client-reachable absolute HTTP(S) URL for the app's
 OpenAPI JSON document. Single-app heartbeats use top-level `openapi_url`.
@@ -107,28 +112,45 @@ For each base URL, the entry with the newest retained runner observation
 determines `orchestrator`. If that entry omits the field, the merged entry omits
 it too. Equal timestamps keep source and entry order.
 
+### GPU filters
+
+Standalone discovery's `GET /discovery` and the signer's
+`GET /discover-orchestrators` accept `gpu` filters. A `gpu` value matches a GPU
+name that equals it in any case, or that contains the value's words in order
+and next to each other. Words are runs of letters and digits, compared
+case-insensitively. `H100` and `h100 80gb` match `NVIDIA H100 80GB HBM3`; `H10`,
+`80`, `H100 PCIe` and `80GB H100` do not. A value also matches variants, so
+`RTX 3060` matches `NVIDIA GeForce RTX 3060 Ti`. Check the returned `gpu.name`
+or `gpu.vram_mb` to narrow further. Names and values longer than 256 bytes or
+with more than 16 words match only exactly. Spaces around names and values are
+ignored. An empty `gpu` value matches runners without a GPU name, and a
+malformed one, such as `gpu=%ZZ`, matches nothing. Repeat `gpu` to match any of
+several values.
+
+Standalone discovery has no other filters. It filters runners after
+deduplicating them, keeps the `nodes` entry, and omits entries left without
+runners. `--dump` output is never filtered.
+
 ## Remote signer HTTP
 
 | Method and route | Response / request |
 | --- | --- |
-| `POST /sign-orchestrator-info` | JSON `address` and `signature`. |
+| `POST /sign-orchestrator-info` | JSON `address`, `signature`, and optional `metadata`. |
 | `POST /generate-live-payment` | JSON request with Protobuf `orchestrator` bytes and signed client state; supports `live` and `fixed`. |
 | `GET /discover-orchestrators` | Discovery JSON, including runner information. |
-
-`POST /sign-orchestrator-info` requires no request body. It returns the signer's
-Ethereum account address and a hex signature over that address. The discovery
-response's `address` retains the orchestrator HTTP(S) base URL described above.
 
 ### Discovery filters and results
 
 `GET /discover-orchestrators` returns cached runner inventories.
 
-After [deduplicating runners](#discovery-http), the signer matches `app` and GPU
-name (`gpu`) case-insensitively. It matches `orchestrator` against the advertised Ethereum
-address case-insensitively, including the `0x` prefix. A match can use any of a
-filter's repeated values and must satisfy all supplied filters. An `orchestrator`
-filter excludes entries without an address. Empty or invalid values match no
-address.
+After [deduplicating runners](#discovery-http), the signer matches `app`
+case-insensitively, `gpu` as described in [GPU filters](#gpu-filters), and
+`orchestrator` against the advertised Ethereum address case-insensitively,
+including the `0x` prefix. A match can use any of a filter's repeated values and
+must satisfy all supplied filters. An `orchestrator` filter excludes entries
+without an address. Empty or invalid values match no address. A filter given
+only malformed values, such as `app=%ZZ`, matches nothing.
+
 `caps` and payment price ceilings do not apply.
 Results contain `address`, matching `runners`, and `last_seen`, the successful
 poll time of the cached source in UTC. A usable cache with no matches yields HTTP
@@ -152,6 +174,34 @@ Runner details are abbreviated in this example.
 
 Grants restrict outbound connections, not returned URLs. See
 [signer discovery configuration](signer.md#configure-discovery).
+
+### Payment handshake and signer identity
+
+1. Call `POST /sign-orchestrator-info` with no request body. It returns the
+   signer's Ethereum account `address`, a hex `signature` over that address,
+   and optional `metadata`.
+2. Open a persistent session with `POST /apps/{app_id}/session` or call the
+   single-shot endpoint at `/apps/{app_id}/app/{app_path...}`. Send the signer's
+   `address` as `Livepeer-Payer-Address` and, when supplied, its `metadata` as
+   `Livepeer-Payer-Metadata`. A single-shot upload can send an empty body for
+   this request and send the upload when retrying with the payment header.
+   The Livepeer Python Gateway SDK can do this automatically.
+3. Node returns HTTP 402 with a payment challenge. Pass its `payment_params` as
+   `orchestrator` to `POST /generate-live-payment`. See
+   [payment requests and responses](#payment-requests-and-responses).
+4. Retry the opening request with the signer's `payment` in `Livepeer-Payment`
+   and `segCreds` in `Livepeer-Segment`.
+
+`metadata` uses `application/x-www-form-urlencoded`. For example, `tev=123&bev=456`
+advertises per-ticket and per-batch expected-value limits in wei. The signer
+rounds limits down to whole wei. Node accepts positive base-10 integers.
+
+If present, send one metadata header with 1–520 encoded bytes and a limit of 64
+encoded bytes per pair. Node ignores unknown keys. Duplicate EV keys, invalid
+EV values, and malformed metadata return HTTP 400. For each of `tev` and `bev`,
+Node uses the lower of its configured cap and any advertised cap.
+`/refresh-payment` reuses the session's effective caps when recomputing ticket
+terms using current funding.
 
 ### Payment requests and responses
 
@@ -299,7 +349,7 @@ The redeemer accepts only valid winning tickets. After storing a ticket it
 returns `202` with `{"ticket_hash":"0x..."}`. Resubmitting the same ticket returns
 the same response, including when the redeemer's queue is full. JSON field
 order, address case, and another valid winning signature do not change identity.
-This response confirms storage, not onchain redemption.
+This response confirms storage. On-chain redemption happens separately.
 
 Invalid input or a mismatched chain/Controller returns `400`; a different
 `params_expiration_block` for an already stored ticket returns `409`. A full

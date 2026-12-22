@@ -2,7 +2,7 @@
 
 The orchestrator registers and advertises runners, reserves sessions, and
 forwards HTTP, SSE, WebSocket, and [Trickle](../trickle/README.md) traffic.
-It supports persistent sessions and single-shot requests, on-chain or off-chain.
+It supports persistent sessions and single-shot requests in on-chain or off-chain mode.
 
 Start with the [local example](../README.md#run-a-local-example). For deployment,
 copy the [configuration example](../configs/orchestrator/config.example.toml),
@@ -75,8 +75,8 @@ its HTTPS address. See
 
 ## Sessions and proxies
 
-Each session keeps its reserved endpoint, app/mode settings, price, and paid status;
-heartbeat and exchange-rate updates affect new sessions. Releasing a session
+Each session keeps its reserved endpoint, app/mode settings, price, and payment status.
+Heartbeat and exchange-rate updates affect new sessions. Releasing a session
 immediately frees capacity, revokes its token, and removes its channels and proxies.
 A runner stop gives in-flight HTTP, SSE, and WebSocket requests up to one second
 to finish; all other releases cancel them immediately. This applies to both
@@ -121,36 +121,53 @@ Excluding the entire `Cookie` header still removes all cookies.
 
 ## Enable payments
 
-For paid operation, select an on-chain `Network` and supply:
+The orchestrator defaults to off-chain mode. For Arbitrum One, set
+`Network = "arbitrum-one-mainnet"` in the file passed to `--config` or pass
+`--network arbitrum-one-mainnet`.
 
-- A redemption account and its password; see
-  [Ethereum keystores](configuration.md#ethereum-keystores).
+- Set `OrchestratorAddress` / `--orchestrator-address` to the registered public
+  address that receives ticket proceeds.
 - `RPCURLFile` or `LIVEPEER_ORCHESTRATOR_RPC_URL`: RPC credential.
-- `ChainID` and `Controller` for custom networks.
 - `TicketFaceValue`: baseline payout for a winning ticket in wei.
-- Exactly one conversion source: `WeiPerUSD` or `ETHUSDFeed` (Arbitrum supplies a feed).
 
-The payment database has a [default path](configuration.md); `RedeemerDB` /
-`--redeemer-db` overrides it.
+For a custom network, also set `ChainID`, `Controller`, and either `WeiPerUSD`
+or `ETHUSDFeed`. Set `RedeemerDB` / `--redeemer-db` to override the
+[default database path](configuration.md).
 
-Set `OrchestratorAddress` / `--orchestrator-address` to the registered public
-address to keep the orchestrator key offline. The keystore account pays gas;
-tickets credit the orchestrator.
+Use a hardware wallet or Safe multisig for your registered orchestrator
+account and authorize a [reward caller](reward-caller.md) to claim rewards
+each round. Follow [Activate on Arbitrum](https://docs.livepeer.org/network/guides/orchestrator-activate)
+for registration.
 
-Incomplete paid configuration fails startup. The orchestrator address must be active
-on the configured chain. Runner prices use USD per hour for live work or USD per
-fixed request. Hourly discovery prices are normalized to USD and wei per second.
+For local redemption, [create a dedicated wallet](configuration.md#prepare-a-keystore),
+fund it with ETH for gas, and set `KeystoreFile` and `KeystorePasswordFile`.
+Startup rejects the recipient's keystore and any keystore whose address is
+registered or active as an orchestrator. To keep the redemption wallet off the
+working machine, use a [remote redeemer](#use-a-remote-redeemer).
 
-Node sizes tickets when it issues or refreshes paid session parameters. It
+The recipient must be active on the configured chain before accepting ticket
+payments. Runner prices use USD per hour for live work or USD per fixed request.
+Hourly discovery prices are normalized to USD and wei per second.
+
+Node sizes tickets when it issues or refreshes payment parameters. It
 starts from `TicketFaceValue` and caps the payout by the payer's deposit divided
-by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve
-after locally known unsettled wins. The payer's deposit plus that reserve must
-also cover the batch and their unsettled wins across all recipients in the
-payment database.
-Available reserve must cover every ticket winning in a fixed-price quote or a
-metered session's ten-second opening batch. On receipt, Node checks that funding
-and queue capacity can cover the full batch, including for metered top-ups.
-Only winning tickets count toward outstanding liability after admission.
+by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve.
+The full claimable reserve is available when this payer has no redemptions already
+in flight locally with this recipient or their deposit is at least three times the
+total face value of those redemptions. Below that threshold, Node subtracts that
+face value from the reserve cap. Redemptions with uncertain delivery or direct
+send outcomes count while they can still settle. A separate cap uses the payer's
+deposit plus claimable reserve, less all locally unsettled wins across recipients,
+including queued wins.
+
+Fixed-price and metered payments use the same collateral rule. Fund at least
+one win, with at most a 0.1% chance that payouts exceed available collateral
+and at most a 1% reduction in expected payout among accepted batches. Quotes
+use the job price or the metered session's ten-second opening fee. On receipt,
+Node rechecks the submitted count against collateral and queue capacity,
+including for top-ups and batches with no winners. Node credits the batch after
+storing its winners. If the winning payouts exceed available collateral, the
+payment fails and its ticket nonces cannot be reused.
 
 Set `TicketFaceValue` high enough to cover typical redemption costs on your
 chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on
@@ -158,14 +175,21 @@ a fixed Arbitrum redemption cost estimate of 0.000012 ETH and a 0.5% gas target.
 On Arbitrum One, Node requires a payout above that estimated cost. The redeemer
 checks the actual transaction cost estimate again before submitting.
 
-Fixed-price quotes use the fewest tickets that cover the price at the funded
-face value, up to 100. If rounding at an EV ceiling rules out every batch at
-that face value, Node tries a smaller payout that can encode the exact EV.
-Metered tickets target `MeteredTicketSeconds` seconds of quoted usage (default
-3). The signer bills elapsed time and carries forward credit. Set `MaxTicketEV`
-and `MaxBatchEV` to match the signer's limits, in wei. Their defaults are
-`3000000000000` and `20000000000000`. Node accepts legacy `TicketWinProb`
-configuration. Ticket odds are calculated from expected value and face value.
+Quotes prefer fewer tickets, up to 100, and larger face values at the same
+count. Node searches smaller payouts when the odds cannot encode the required
+expected value at the preferred face value. The search is bounded, so unusually
+narrow fractional expected value limits can leave a quote unpayable. Metered
+tickets target `MeteredTicketSeconds` seconds of quoted usage (default 3), with
+odds reduced when needed to fit the collateral limits. The signer bills elapsed
+time and carries forward credit. `MaxTicketEV` and `MaxBatchEV` set local ceilings
+in wei, defaulting to `3000000000000` and `20000000000000`. A payer can advertise
+stricter ceilings in `Livepeer-Payer-Metadata` when opening a session. Node
+retains the effective ceilings when refreshing its ticket terms.
+
+On each opening quote and refresh, Node derives the win probability from the
+chosen per-ticket expected value divided by the chosen face value. Older releases
+used `TicketWinProb` to set a fixed probability. Node accepts that setting for
+configuration compatibility only.
 
 `WeiPerUSD` sets a fixed conversion. Alternatively, set `ETHUSDFeed` to a
 Chainlink-compatible ETH/USD feed on the payment chain. The feed is checked
@@ -178,15 +202,18 @@ for timeouts, replacements and fee settings. Winning tickets wait until payment
 parameters expire before redemption exposes their randomness on-chain. Only a
 successful, canonical, finalized receipt settles their liability.
 
-Challenges, balances, and replay guards live in memory; restart requires new
-paid sessions. Winning tickets and transaction identities survive in SQLite.
+Challenges, balances, and replay guards live in memory. After a restart,
+clients open new sessions. Winning tickets and transaction identities survive in SQLite.
 See [payment recovery](payment-recovery.md) for backup and reconciliation.
 
 ## Resource limits
 
-Paid `/readyz` returns 503 until payment dependencies and the redemption worker
+On-chain `/readyz` returns 503 until payment dependencies and the redemption worker
 are ready. See [metrics and operational events](metrics.md) for requirements,
 app/runner measurements, queue monitoring, and scrape/query examples.
+
+Ticket payments can return HTTP 503 at the node-wide replay limit of 100,000
+live records or HTTP 429 at the per-payer limit of 1,000.
 
 The registry accepts up to 256 runners, 1,024 retained apps per runner, 1,024 apps
 globally (including draining apps), and 10,000 sessions, with 25 generated
@@ -201,9 +228,9 @@ the [protocol reference](../trickle/README.md) for streaming behavior.
 ## Use a remote redeemer
 
 Set `RedeemerURL`, `OrchestratorAddress`, and any private `RedeemerGrants` to
-forward durable winning tickets without unlocking an orchestrator wallet. Keep
-the payment database and chain/pricing settings; remove local wallet and
-transaction settings. Local redemption remains the default. See the
+forward winning tickets to the redeemer, which holds the gas wallet. Keep the
+payment database and chain and pricing settings. Omit local wallet and
+transaction settings. See the
 [standalone redeemer guide](redeemer.md) for setup, capacity, and recovery.
 
 Remote ticket submission may authenticate with `RedeemerHeadersFile`, an owner-only

@@ -387,7 +387,7 @@ func (s *RedeemerDB) AvailableCollateral(ctx context.Context, payer, recipient c
 }
 
 func availableCollateral(ctx context.Context, tx *sql.Tx, payer, recipient common.Address, reserve, collateral *big.Int) (*big.Int, error) {
-	recipientPending, err := unsettledLiability(ctx, tx, payer, recipient)
+	redeeming, err := unsettledLiability(ctx, tx, payer, recipient)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +395,12 @@ func availableCollateral(ctx context.Context, tx *sql.Tx, payer, recipient commo
 	if err != nil {
 		return nil, err
 	}
-	recipientAvailable := recipientPending.Sub(reserve, recipientPending)
+	// Match go-livepeer's LocalSenderMonitor.maxFloat. A deposit at least
+	// three times the active redemption exposure preserves the reserve cap.
+	if new(big.Int).Sub(collateral, reserve).Cmp(new(big.Int).Mul(redeeming, big.NewInt(3))) >= 0 {
+		redeeming.SetInt64(0)
+	}
+	recipientAvailable := redeeming.Sub(reserve, redeeming)
 	payerAvailable := payerPending.Sub(collateral, payerPending)
 	if recipientAvailable.Cmp(payerAvailable) < 0 {
 		return recipientAvailable, nil
@@ -403,12 +408,23 @@ func availableCollateral(ctx context.Context, tx *sql.Tx, payer, recipient commo
 	return payerAvailable, nil
 }
 
-func unsettledLiability(ctx context.Context, tx *sql.Tx, payer, recipient common.Address) (*big.Int, error) {
-	query := `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`
+// A recipient narrows the sum to active redemptions. The payer-wide sum
+// includes every unsettled win, including queued tickets.
+func unsettledLiability(ctx context.Context, tx *sql.Tx, payer, redeemingRecipient common.Address) (*big.Int, error) {
+	// Keep the payer index first so the in-flight check only visits this payer's tickets.
+	query := `SELECT w.face_value FROM winning_tickets w CROSS JOIN ticket_state t ON t.sig=w.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`
 	args := []any{payer.Hex()}
-	if recipient != (common.Address{}) {
-		query += " AND w.recipient=?"
-		args = append(args, recipient.Hex())
+	if redeemingRecipient != (common.Address{}) {
+		// A remote handoff may have succeeded despite a missing acknowledgment.
+		// A direct send can confirm after a retry marks it invalid.
+		query += ` AND w.recipient=? AND (
+ t.delivery IN ('sending','acknowledged') OR
+ (t.exposed=1 AND t.delivery IN ('retryable','held','rejected') AND EXISTS (SELECT 1 FROM redemption_binding WHERE destination!='chain')) OR EXISTS (
+ SELECT 1 FROM winning_tickets attempt JOIN redemption_transactions r ON r.sig=attempt.sig
+ WHERE attempt.ticket_hash=t.hash AND r.phase NOT IN ('confirmed','reverted','superseded')
+  AND (r.phase IN ('prepared','sending','broadcast','submitted','mined') OR r.broadcast_at IS NOT NULL OR r.acknowledged=1)
+ ))`
+		args = append(args, redeemingRecipient.Hex())
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {

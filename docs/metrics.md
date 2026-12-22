@@ -82,7 +82,7 @@ gauges; timestamps use Unix seconds. Most event families appear on first use.
 | Inventory | `runner_registered`, `runner_ready`, `runner_capacity`, `runner_capacity_available`, `runner_sessions{state="pending\|active"}`, `runner_last_heartbeat_timestamp_seconds`, all with app identity. Unavailable runners expose zero available capacity; heartbeat timestamps apply to dynamic runners. |
 | Lifecycle | `runner_events_total{event}`, `runner_health_checks_total{outcome}`, `session_reservations_total{outcome}`, `session_ends_total{reason}`, `session_duration_seconds`, with app identity. Reservations include allocations pending payment; only activated sessions contribute lifetime observations. |
 | Streams | `trickle_channels{kind="control\|session"}`, `trickle_buffered_bytes` for retained published segment bytes; `stream_transfer_bytes_total{app,app_id,runner_id,mode,protocol,direction}`, `stream_errors_total{app,app_id,runner_id,mode,protocol,outcome}`. Trickle requests are transport activity, not extra app invocations. |
-| Payments | `payment_operations_total{operation,outcome}` for challenge/receive/refresh/charge; `payment_operation_duration_seconds{operation}` for challenge/receive/refresh; `payment_tickets_total{kind="accepted\|winning"}`, `payment_credit_eth_total`, `payment_charge_eth_total`, `payment_billed_seconds_total`, `payment_fixed_charges_total`, with app identity. Credit is accepted expected ticket value; charges are successfully debited service usage. |
+| Payments | `payment_operations_total{operation,outcome}` for challenge/receive/refresh/charge; `payment_operation_duration_seconds{operation}` for challenge/receive/refresh; `payment_tickets_total{kind="accepted\|winning"}`, `payment_credit_eth_total`, `payment_charge_eth_total`, `payment_billed_seconds_total`, `payment_fixed_charges_total`, with app identity. `payment_collateral_rejections_total{reason="batch_risk\|winning_payout"}` counts collateral risk rejections and winning payouts that exceed available collateral. Credit is accepted expected ticket value; charges are successfully debited service usage. |
 | Signer | `signer_payments_total{type,outcome}`, `signer_payment_duration_seconds{type}`, `signer_tickets_total{type}`, `signer_sign_operations_total{kind,outcome}`. Signing kinds are ticket, segment, state, and orchestrator_info. Partial signing before a failed request remains visible. Successful payment/ticket totals follow required outbox persistence, even if response delivery is interrupted. |
 | Authorization | `signer_auth_webhook_requests_total{status,outcome}`, `signer_auth_webhook_duration_seconds`, `signer_auth_cache_hits_total`. Status zero means no webhook response; outcomes distinguish success, denied, and error. |
 | Reward caller | `reward_caller_checks_total{orchestrator,outcome}`, `reward_caller_last_reward_round{orchestrator}`, `reward_caller_authorized{orchestrator}`, `reward_caller_gas_balance_eth`, `reward_caller_wallet_dedicated`, `reward_caller_last_pass_timestamp_seconds`; see [reward caller](reward-caller.md#probes-and-metrics). |
@@ -156,7 +156,7 @@ Other useful starting conditions:
 
 - Failed collectors/dependencies or stale worker completion for one minute,
   allowing for the configured heartbeat cadence.
-- Positive feed validity timestamp earlier than `time()` when paid traffic is
+- Positive feed validity timestamp earlier than `time()` when on-chain payments are
   expected; fixed-rate deployments use zero.
 - Outbox age above five minutes with pending events, or publish failures with
   growing pending bytes. Storage failure/full capacity is more urgent because
@@ -168,7 +168,7 @@ Other useful starting conditions:
 
 ## Readiness, migration, and logs
 
-`/healthz` checks liveness. Paid orchestrator `/readyz` requires writable payment
+`/healthz` checks liveness. On-chain orchestrator `/readyz` requires writable payment
 storage, chain access, an active recipient, valid pricing, and worker completion.
 Checks run at heartbeat cadence even with empty queues. Chain data refreshes
 every five seconds. On Arbitrum, L2 observations expire after 30 seconds and L1

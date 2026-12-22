@@ -42,9 +42,11 @@ type PaymentEngine struct {
 	secret        [32]byte
 	authSecret    [32]byte
 	sessions      map[string]*paymentSession
-	ticketNonces  map[string]*recipientNonces
-	nonceCount    int
 	lastSeenBlock *big.Int
+
+	replayRecords      map[ethcommon.Hash]*paymentReplayRecord
+	replayByExpiry     map[ethcommon.Hash][]ethcommon.Hash
+	replayCountByPayer map[ethcommon.Address]int
 
 	lastDirectBlock *big.Int
 	lastDirectHash  ethcommon.Hash
@@ -59,6 +61,7 @@ type paymentSession struct {
 	payer        ethcommon.Address
 	price        wire.PriceInfo
 	unit         string
+	sizing       *TicketSizing // Immutable terms used to size opening and refreshed quotes.
 	info         []byte
 	balance      *big.Rat
 	lastCharge   time.Time
@@ -81,7 +84,14 @@ func newPaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipient ethcom
 	if store == nil || chain == nil || recipient == (ethcommon.Address{}) || faceValue == nil || faceValue.Sign() <= 0 || faceValue.BitLen() > 256 {
 		return nil, errors.New("invalid payment engine configuration")
 	}
-	e := &PaymentEngine{store: store, chain: chain, recipient: recipient, faceValue: new(big.Int).Set(faceValue), sessions: make(map[string]*paymentSession), ticketNonces: make(map[string]*recipientNonces), lastSeenBlock: new(big.Int)}
+	e := &PaymentEngine{
+		store: store, chain: chain, recipient: recipient, faceValue: new(big.Int).Set(faceValue),
+		sessions:           make(map[string]*paymentSession),
+		replayRecords:      make(map[ethcommon.Hash]*paymentReplayRecord),
+		replayByExpiry:     make(map[ethcommon.Hash][]ethcommon.Hash),
+		replayCountByPayer: make(map[ethcommon.Address]int),
+		lastSeenBlock:      new(big.Int),
+	}
 	// Port of Yondon Fu's go-livepeer/pm.NewRecipient: a fresh 256-bit HMAC
 	// key per recipient lifetime. AuthToken has its own independent key.
 	rand.Read(e.secret[:])
@@ -103,21 +113,21 @@ func (e *PaymentEngine) MakeChallenge(ctx context.Context, appID, manifest strin
 	if e.registration != nil {
 		registration = e.registration(appID)
 	}
-	return e.makeAppChallenge(ctx, appID, manifest, payer, price, unit, service, registration)
+	return e.makeAppChallenge(ctx, appID, manifest, payer, price, unit, service, registration, e.sizing)
 }
 
-func (e *PaymentEngine) makeAppChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime) (challenge Challenge, result error) {
+func (e *PaymentEngine) makeAppChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime, sizing *TicketSizing) (challenge Challenge, result error) {
 	labels := e.paymentLabels(appID, manifest)
 	defer func() { e.recordPayment("challenge", result, labels) }()
 	defer e.observeDuration("challenge", time.Now(), labels)
-	return e.makeChallenge(ctx, appID, manifest, payer, price, unit, service, registration)
+	return e.makeChallenge(ctx, appID, manifest, payer, price, unit, service, registration, sizing)
 }
 
-func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime) (Challenge, error) {
+func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime, sizing *TicketSizing) (Challenge, error) {
 	if appID == "" || manifest == "" || payer == (ethcommon.Address{}) || price <= 0 || (unit != "seconds" && unit != "fixed") {
 		return Challenge{}, errors.New("invalid payment challenge scope")
 	}
-	snapshot, faceValue, winProb, err := e.quoteTicket(ctx, payer, price, unit)
+	snapshot, faceValue, winProb, err := e.quoteTicket(ctx, payer, price, unit, sizing)
 	if err != nil {
 		return Challenge{}, err
 	}
@@ -162,9 +172,9 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 		if len(e.sessions) >= 100000 {
 			return Challenge{}, errPaymentSessionCapacity
 		}
-		current = &paymentSession{appID: appID, registration: registration, payer: payer, price: priceInfo, unit: unit, balance: new(big.Rat)}
+		current = &paymentSession{appID: appID, registration: registration, payer: payer, price: priceInfo, unit: unit, sizing: sizing, balance: new(big.Rat)}
 		e.sessions[manifest] = current
-	} else if current.appID != appID || current.registration != registration || current.payer != payer || current.price != priceInfo || current.unit != unit {
+	} else if current.appID != appID || current.registration != registration || current.payer != payer || current.price != priceInfo || current.unit != unit || current.sizing != sizing {
 		return Challenge{}, errors.New("payment session scope conflict")
 	}
 	current.info, current.updated = encoded, time.Now()
@@ -205,12 +215,12 @@ func (e *PaymentEngine) RefreshChallenge(ctx context.Context, manifest string, p
 		e.mu.Unlock()
 		return Challenge{}, ErrMissingChallenge
 	}
-	appID, expectedPayer, price, unit, registration := current.appID, current.payer, current.price, current.unit, current.registration
+	appID, expectedPayer, price, unit, registration, sizing := current.appID, current.payer, current.price, current.unit, current.registration, current.sizing
 	e.mu.Unlock()
 	if payer != expectedPayer {
 		return Challenge{}, ErrInvalidPayment
 	}
-	return e.makeChallenge(ctx, appID, manifest, payer, price.PricePerUnit, unit, service, registration)
+	return e.makeChallenge(ctx, appID, manifest, payer, price.PricePerUnit, unit, service, registration, sizing)
 }
 
 func ManifestFromSegment(header string) (string, error) {
@@ -232,6 +242,7 @@ var ErrFixedAlreadyCharged = errors.New("fixed-price session already charged")
 var errPaymentChallengeUnavailable = errors.New("payment challenge unavailable")
 var errPaymentSessionCapacity = errors.New("payment session capacity reached")
 var errPaymentTicketCapacity = errors.New("payment ticket capacity reached")
+var errPayerReplayCapacity = errors.New("payer replay record limit reached")
 
 func decodeHeaders(paymentHeader, segmentHeader string) (wire.Payment, wire.SegData, error) {
 	paymentBytes, err := base64.StdEncoding.DecodeString(paymentHeader)
@@ -265,6 +276,18 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	payer := ethcommon.BytesToAddress(payment.PayerAddress)
+	randHash := ethcommon.BytesToHash(payment.TicketParams.RecipientRandHash)
+	validBatch := len(payment.PayerParams) > 0 && len(payment.PayerParams) <= pm.MaxTicketBatchSize
+	var batchNonces ticketNonceBitmap
+	if validBatch {
+		for _, sp := range payment.PayerParams {
+			if len(sp.Sig) != 65 || !batchNonces.add(sp.TicketNonce) {
+				validBatch = false
+				break
+			}
+		}
+	}
+
 	e.mu.Lock()
 	session := e.sessions[manifest]
 	if session == nil {
@@ -272,9 +295,13 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		return ethcommon.Address{}, nil, ErrMissingChallenge
 	}
 	appMatches, payerMatches, price := session.appID == appID, session.payer == payer, session.price
+	// The commitment from the header is only trusted after authentication.
+	previous := e.replayRecords[randHash]
+	replayed := previous != nil && previous.nonces.overlaps(&batchNonces)
 	e.mu.Unlock()
+
 	params, recipientRand, err := e.authenticatePayment(payment, segment.Auth)
-	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || len(payment.PayerParams) == 0 || len(payment.PayerParams) > pm.MaxTicketBatchSize {
+	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || !validBatch || replayed {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	flatten := append([]byte(manifest), make([]byte, 32)...)
@@ -287,8 +314,8 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		return ethcommon.Address{}, nil, paymentObservation{err, "error"}
 	}
 	snapshot := funds.Snapshot
-	if err := e.observeSnapshot(snapshot); err != nil {
-		return ethcommon.Address{}, nil, paymentObservation{err, "error"}
+	if err := e.observeReceiptSnapshot(snapshot, payer, params); err != nil {
+		return ethcommon.Address{}, nil, err
 	}
 	active, err := e.chain.IsActiveAt(ctx, e.recipient, snapshot)
 	if err != nil {
@@ -313,32 +340,33 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	if deadline == nil || roundHash != expiration.CreationRoundBlockHash {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
-	if err := pm.ValidatePayerFunds(funds); err != nil {
+	validateFunds := pm.ValidatePayerFunds
+	if e.sizing != nil && funds.Reserve != nil && funds.Reserve.Sign() >= 0 {
+		// Admission handles confirmed zero reserve. Missing or invalid
+		// reserve observations fail funding validation.
+		validateFunds = pm.ValidatePayerDeposit
+	}
+	if err := validateFunds(funds); err != nil {
 		return ethcommon.Address{}, nil, paymentObservation{err, "rejected"}
 	}
 	deposit := funds.Deposit
 	if e.sizing != nil {
 		deposit = new(big.Int).Quo(deposit, big.NewInt(e.sizing.DepositMultiplier))
 	}
-	if funds.Reserve.Cmp(params.FaceValue) < 0 || deposit.Cmp(params.FaceValue) < 0 {
+	if deposit.Cmp(params.FaceValue) < 0 || (e.sizing == nil && funds.Reserve.Cmp(params.FaceValue) < 0) {
 		if e.store != nil && e.store.logger != nil {
 			e.store.logger.WarnContext(ctx, "orchestrator payer deposit or claimable reserve below ticket face value", "event", "payment", "operation", "receive", "outcome", "rejected", "payer", payer, "deposit", funds.Deposit, "claimable_reserve", funds.Reserve, "face_value", params.FaceValue)
 		}
 		return ethcommon.Address{}, nil, pm.ErrPayerUnavailable
 	}
-	batchNonces := make(map[uint32]bool, len(payment.PayerParams))
 	batchCredit := new(big.Rat)
 	var winners []*pm.SignedTicket
 	validator := pm.NewValidator(pm.DefaultSigVerifier{})
 	for _, sp := range payment.PayerParams {
-		if sp.TicketNonce == 0 || sp.TicketNonce >= 600 || len(sp.Sig) != 65 || batchNonces[sp.TicketNonce] {
-			return ethcommon.Address{}, nil, ErrInvalidPayment
-		}
 		ticket := pm.NewTicket(&params, params.ExpirationParams, payer, sp.TicketNonce)
 		if err := validator.ValidateTicket(e.recipient, ticket, sp.Sig, recipientRand); err != nil {
 			return ethcommon.Address{}, nil, ErrInvalidPayment
 		}
-		batchNonces[sp.TicketNonce] = true
 		batchCredit.Add(batchCredit, ticket.EV())
 		if validator.IsWinningTicket(ticket, sp.Sig, recipientRand) {
 			winners = append(winners, &pm.SignedTicket{Ticket: ticket, Sig: sp.Sig, RecipientRand: recipientRand})
@@ -349,15 +377,15 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	defer func() {
 		if credit != nil {
 			e.metrics.Add("payment_credit_eth_total", observability.ETH(batchCredit), labels)
-			e.metrics.Add("payment_tickets_total", float64(len(batchNonces)), labels.With("kind", "accepted"))
+			e.metrics.Add("payment_tickets_total", float64(len(payment.PayerParams)), labels.With("kind", "accepted"))
 			e.metrics.Add("payment_tickets_total", float64(len(winners)), labels.With("kind", "winning"))
 		}
 	}()
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// Store winning tickets before publishing in-memory replay guards and credit.
-	// The lock serializes receipt and accounting; failed batches change neither.
+	// Serialize the outcome and its replay guard. Only a committed batch
+	// earns credit; a rejected payout still reveals information about its nonces.
 	if e.sessions[manifest] != session {
 		return ethcommon.Address{}, nil, ErrMissingChallenge
 	}
@@ -367,36 +395,35 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	if !paymentExpiryInWindow(params.ExpirationBlock, e.lastSeenBlock, deadline) {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
-	if e.nonceCount+len(payment.PayerParams) > 1000000 {
-		return ethcommon.Address{}, nil, errPaymentTicketCapacity
+	if previous := e.replayRecords[randHash]; previous != nil && previous.nonces.overlaps(&batchNonces) {
+		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
-	randKey := recipientRand.String()
-	previous := e.ticketNonces[randKey]
-	for nonce := range batchNonces {
-		if previous != nil && previous.nonceSeen[nonce] {
-			return ethcommon.Address{}, nil, ErrInvalidPayment
-		}
+	if err := e.checkReplayCapacityLocked(payer, randHash); err != nil {
+		return ethcommon.Address{}, nil, err
 	}
-	balance := new(big.Rat).Add(session.balance, batchCredit)
 	var funding *redemption.ReceiptFunding
 	if e.sizing != nil {
 		funding = &redemption.ReceiptFunding{
-			Recipient: e.recipient, Reserve: funds.Reserve, FaceValue: params.FaceValue, BatchSize: len(payment.PayerParams),
+			Recipient: e.recipient, Reserve: funds.Reserve, FaceValue: params.FaceValue,
+			WinProb: params.WinProb, BatchSize: len(payment.PayerParams),
 		}
 	}
-	if err := e.store.storeWinningTickets(ctx, payer, params.RecipientRandHash, funds, winners, funding); err != nil {
+	err = e.store.storeWinningTickets(ctx, payer, randHash, funds, winners, funding)
+	if errors.Is(err, redemption.ErrReceiptRisk) {
+		e.metrics.Add("payment_collateral_rejections_total", 1, labels.With("reason", "batch_risk"))
+		return ethcommon.Address{}, nil, pm.ErrPayerUnavailable
+	}
+	if err != nil && !errors.Is(err, redemption.ErrWinningPayout) {
 		return ethcommon.Address{}, nil, err
 	}
-	if previous == nil {
-		previous = &recipientNonces{nonceSeen: make(map[uint32]bool), expirationBlock: new(big.Int).Set(params.ExpirationBlock)}
-		e.ticketNonces[randKey] = previous
+	e.rememberPaymentNoncesLocked(payer, randHash, params.ExpirationBlock, &batchNonces)
+	if err != nil {
+		e.metrics.Add("payment_collateral_rejections_total", 1, labels.With("reason", "winning_payout"))
+		return ethcommon.Address{}, nil, pm.ErrPayerUnavailable
 	}
-	for nonce := range batchNonces {
-		previous.nonceSeen[nonce] = true
-	}
-	e.nonceCount += len(batchNonces)
-	session.balance, session.updated = balance, time.Now()
-	return payer, new(big.Rat).Set(balance), nil
+	session.balance.Add(session.balance, batchCredit)
+	session.updated = time.Now()
+	return payer, new(big.Rat).Set(session.balance), nil
 }
 
 func paymentExpiryInWindow(expiry, observedBlock, deadline *big.Int) bool {
