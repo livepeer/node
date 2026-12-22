@@ -114,6 +114,13 @@ func TestSessionCompletionHeaderIsPrivate(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/echo":
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for name := range r.Trailer {
+				w.Header().Add("X-Request-Trailer", name)
+			}
 			w.Header()[sessionCompleteHeader] = r.Header.Values(sessionCompleteHeader)
 			_, _ = io.WriteString(w, r.Header.Get(sessionCompleteHeader))
 		case "/hints":
@@ -173,6 +180,11 @@ func TestSessionCompletionHeaderIsPrivate(t *testing.T) {
 			var hints []http.Header
 			req := completionHTTPRequest(t, server.URL, appURL+path)
 			req.Header.Set(sessionCompleteHeader, "now")
+			if path == "/echo" {
+				req.Method = http.MethodPost
+				req.Body = io.NopCloser(strings.NewReader("request"))
+				req.Trailer = http.Header{sessionCompleteHeader: {"now"}, "X-Digest": {"checksum"}}
+			}
 			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 				Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
 					hints = append(hints, http.Header(header).Clone())
@@ -191,6 +203,7 @@ func TestSessionCompletionHeaderIsPrivate(t *testing.T) {
 			switch path {
 			case "/echo":
 				require.Empty(t, body, "request header reached the app")
+				require.Equal(t, []string{"X-Digest"}, resp.Header.Values("X-Request-Trailer"))
 			case "/hints":
 				require.Len(t, hints, 1)
 				require.Empty(t, hints[0].Values(sessionCompleteHeader))
