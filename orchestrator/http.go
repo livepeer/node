@@ -97,13 +97,11 @@ func NewServer(registry *Registry, runnerPolicy, proxyPolicy destination.Policy,
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	call := s.registry.metrics.HTTP(w, r, s.serveHTTP)
-	if call.App && call.Outcome == "error" && call.StatusCode() >= 500 {
+	if call.App && call.Outcome == "error" && call.StatusCode() >= 500 && s.registry.allowAppFailureLog(call.Identity.Runner) {
 		identity := call.Identity
-		if suppressed, logFailure := s.registry.sampleAppFailure(identity.Runner); logFailure {
-			s.logger.Warn("app call failed", "event", "proxy_failed", "operation", "proxy", "outcome", call.Outcome,
-				"error_kind", "http_5xx", "status", call.StatusCode(), "app", identity.App, "app_id", identity.AppID,
-				"runner_id", identity.Runner, "session_id", call.SessionID, "suppressed", suppressed)
-		}
+		s.logger.Warn("app call failed", "event", "proxy_failed", "operation", "proxy", "outcome", call.Outcome,
+			"error_kind", "http_5xx", "status", call.StatusCode(), "app", identity.App, "app_id", identity.AppID,
+			"runner_id", identity.Runner, "session_id", call.SessionID)
 	}
 }
 

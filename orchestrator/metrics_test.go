@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -306,7 +305,7 @@ func TestApplicationMetricsAndInventory(t *testing.T) {
 			require.Contains(t, logs.String(), "status=503 app=model app_id=runner runner_id=runner session_id="+sessionID)
 		}
 	}
-	require.Equal(t, 3, strings.Count(logs.String(), "event=proxy_failed"))
+	require.Equal(t, 1, strings.Count(logs.String(), "event=proxy_failed"))
 	require.EqualValues(t, 4, test.MetricSum(t, registry.metrics.Registry, "app_calls_total", map[string]string{"app": "model", "outcome": "error"}))
 	require.EqualValues(t, 4, test.MetricSum(t, registry.metrics.Registry, "upstream_requests_total", map[string]string{"outcome": "http_5xx"}))
 	require.Zero(t, test.MetricSum(t, registry.metrics.Registry, "runner_sessions", nil))
@@ -332,22 +331,6 @@ func TestApplicationMetricsAndInventory(t *testing.T) {
 	require.Equal(t, "model", registry.identity("runner", sid).App)
 	registry.ReleaseBySession(sid)
 	require.EqualValues(t, 5, test.MetricSum(t, registry.metrics.Registry, "session_ends_total", map[string]string{"app": "model"}))
-}
-
-func TestAppFailureSampling(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		registry := &Registry{runners: map[string]*runner{"first": {}, "second": {}}}
-		for range 5 {
-			registry.sampleAppFailure("first")
-		}
-		suppressed, sampled := registry.sampleAppFailure("second")
-		require.True(t, sampled)
-		require.Zero(t, suppressed)
-		time.Sleep(time.Minute)
-		suppressed, sampled = registry.sampleAppFailure("first")
-		require.True(t, sampled)
-		require.Equal(t, 2, suppressed)
-	})
 }
 
 func TestPaidDependencyObservationsRecover(t *testing.T) {
