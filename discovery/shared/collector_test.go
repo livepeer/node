@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -86,6 +87,26 @@ func TestCollectorCacheLifecycle(t *testing.T) {
 	require.Empty(t, c.Snapshots()[0].Entries)
 	assertMetrics("healthy", 0, 0, c.Snapshots()[0].LastSuccess)
 	require.Zero(t, c.Snapshots()[0].Failures)
+}
+
+func TestCollectorCustomResponseLimit(t *testing.T) {
+	body := envelope(candidate("1999-01-01T00:00:00Z"))
+	status := 200
+	c := &Collector[record]{MaxFailures: 6, MaxBody: 64, Client: &http.Client{Transport: collectorTransport(func(*http.Request) (*http.Response, error) { return collectorResponse(status, body), nil })}}
+	c.SetSources([]*url.URL{{Scheme: "https", Host: "source.example"}})
+	c.Refresh(t.Context(), false)
+	require.Empty(t, c.Snapshots(), "a response over the configured limit fails the refresh")
+	status = 500
+	c.Refresh(t.Context(), false)
+	require.Empty(t, c.Snapshots())
+	status = 200
+	body = "[]"
+	c.Refresh(t.Context(), false)
+	require.Len(t, c.Snapshots(), 1, "an empty inventory is under any limit")
+	c.MaxBody = math.MaxInt
+	body = envelope(candidate("1999-01-01T00:00:00Z"))
+	c.Refresh(t.Context(), false)
+	require.Len(t, c.Snapshots()[0].Entries, 1, "the largest limit still accepts a valid inventory")
 }
 
 func TestCollectorSourceChangesDuringRefresh(t *testing.T) {

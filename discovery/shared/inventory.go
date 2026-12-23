@@ -3,7 +3,9 @@ package shared
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -12,6 +14,8 @@ import (
 	"github.com/livepeer/node/eth"
 )
 
+// MaxBody is the default discovery response size limit, in bytes. A service
+// may raise or lower it per deployment; see Collector.MaxBody.
 const MaxBody = 3 << 20
 const ClockSkew = 30 * time.Second
 
@@ -72,10 +76,22 @@ func HasQueryKey(rawQuery, key string) bool {
 	return false
 }
 
-func Read(body io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(body, MaxBody+1))
-	if err != nil || len(data) > MaxBody {
-		return nil, errors.New("discovery response unreadable or exceeds 3 MiB")
+// Read drains a discovery response, refusing one larger than maxBytes. A
+// nonpositive maxBytes applies the default MaxBody. The error names the limit
+// that refused the response.
+func Read(body io.Reader, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxBody
+	}
+	// Read one byte past the limit to detect an oversized response, unless the
+	// limit is already the largest readable size.
+	readLimit := int64(maxBytes)
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	data, err := io.ReadAll(io.LimitReader(body, readLimit))
+	if err != nil || len(data) > maxBytes {
+		return nil, fmt.Errorf("discovery response unreadable or exceeds %d bytes", maxBytes)
 	}
 	return data, nil
 }
