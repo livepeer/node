@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/ethereum/go-ethereum v1.17.11
+	github.com/ethereum/go-ethereum v1.17.12
 	github.com/felixge/httpsnoop v1.1.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
